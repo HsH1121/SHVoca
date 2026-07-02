@@ -10,7 +10,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
-@Database(entities = [KanjiWord::class, VocabBook::class, UserProfile::class], version = 7)
+@Database(entities = [KanjiWord::class, VocabBook::class, UserProfile::class], version = 8)
 abstract class KanjiDatabase : RoomDatabase() {
     abstract fun kanjiDao(): KanjiDao
 
@@ -70,10 +70,16 @@ abstract class KanjiDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE user_profile ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun getInstance(context: Context): KanjiDatabase =
             INSTANCE ?: synchronized(this) {
                 Room.databaseBuilder(context.applicationContext, KanjiDatabase::class.java, "kanji_db")
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
                     .addCallback(object : Callback() {
                         override fun onCreate(db: SupportSQLiteDatabase) {
                             super.onCreate(db)
