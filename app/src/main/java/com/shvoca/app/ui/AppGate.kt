@@ -20,6 +20,7 @@ import com.shvoca.app.data.RemoteUserRepository
 import com.shvoca.app.data.UserProfile
 import com.shvoca.app.data.VerifyResult
 import com.shvoca.app.ui.theme.*
+import com.shvoca.app.util.getDeviceId
 import com.shvoca.app.util.rememberIsOnline
 import kotlinx.coroutines.launch
 
@@ -28,6 +29,7 @@ private sealed class GateState {
     object NoNicknameOffline : GateState()
     data class NicknameEntry(val error: String? = null, val loading: Boolean = false) : GateState()
     object ServiceDisabled : GateState()
+    object DeviceBlocked : GateState()
     data class Ready(val nickname: String, val canWrite: Boolean) : GateState()
 }
 
@@ -42,6 +44,7 @@ fun AppGate(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val db = remember { KanjiDatabase.getInstance(context.applicationContext) }
+    val deviceId = remember { getDeviceId(context) }
     val online by rememberIsOnline()
 
     var localNickname by remember { mutableStateOf<String?>(null) }
@@ -65,12 +68,13 @@ fun AppGate(
             gate = GateState.Ready(nickname, canWrite = false)
             return@LaunchedEffect
         }
-        gate = when (remoteRepo.verify(nickname)) {
+        gate = when (remoteRepo.verify(nickname, deviceId)) {
             VerifyResult.Valid -> GateState.Ready(nickname, canWrite = true)
             VerifyResult.NotFound -> GateState.NicknameEntry(
                 error = "등록 정보를 확인할 수 없어요. 닉네임을 다시 등록해주세요."
             )
             VerifyResult.ServiceDisabled -> GateState.ServiceDisabled
+            VerifyResult.DeviceBlocked -> GateState.DeviceBlocked
             is VerifyResult.Error -> GateState.Ready(nickname, canWrite = false)
         }
     }
@@ -78,7 +82,7 @@ fun AppGate(
     fun submitNickname(name: String) {
         gate = GateState.NicknameEntry(loading = true)
         scope.launch {
-            when (val result = remoteRepo.register(name)) {
+            when (val result = remoteRepo.register(name, deviceId)) {
                 RegisterResult.Success -> {
                     db.kanjiDao().setUserProfile(UserProfile(nickname = name))
                     localNickname = name
@@ -86,6 +90,7 @@ fun AppGate(
                 RegisterResult.AlreadyTaken -> gate = GateState.NicknameEntry(error = "이미 사용 중인 닉네임이에요.")
                 RegisterResult.QuotaFull -> gate = GateState.NicknameEntry(error = "등록 가능한 인원이 가득 찼어요.")
                 RegisterResult.ServiceDisabled -> gate = GateState.ServiceDisabled
+                RegisterResult.DeviceBlocked -> gate = GateState.DeviceBlocked
                 is RegisterResult.Error -> gate = GateState.NicknameEntry(error = result.message)
             }
         }
@@ -100,6 +105,10 @@ fun AppGate(
         GateState.ServiceDisabled -> BlockedScreen(
             title = "서비스를 이용할 수 없어요",
             message = "현재 이용이 제한되어 있어요."
+        )
+        GateState.DeviceBlocked -> BlockedScreen(
+            title = "이용이 제한된 기기예요",
+            message = "이 기기는 서비스 이용이 제한되었어요."
         )
         is GateState.NicknameEntry -> NicknameEntryScreen(
             error = state.error,
