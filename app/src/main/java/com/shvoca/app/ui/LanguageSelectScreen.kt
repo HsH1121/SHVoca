@@ -415,7 +415,7 @@ private fun BackupMenuDialog(onDismiss: () -> Unit, onExport: () -> Unit, onImpo
                     modifier = Modifier.fillMaxWidth().height(80.dp)
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(imageVector = Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(28.dp))
+                        Icon(imageVector = Icons.Default.FileDownload, contentDescription = null, modifier = Modifier.size(28.dp))
                         Spacer(Modifier.height(6.dp))
                         Text("가져오기", fontSize = 13.sp)
                     }
@@ -428,7 +428,7 @@ private fun BackupMenuDialog(onDismiss: () -> Unit, onExport: () -> Unit, onImpo
                     modifier = Modifier.fillMaxWidth().height(80.dp)
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(imageVector = Icons.Default.FileDownload, contentDescription = null, modifier = Modifier.size(28.dp))
+                        Icon(imageVector = Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(28.dp))
                         Spacer(Modifier.height(6.dp))
                         Text("내보내기", fontSize = 13.sp)
                     }
