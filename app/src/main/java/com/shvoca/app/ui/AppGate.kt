@@ -1,0 +1,185 @@
+package com.shvoca.app.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.shvoca.app.data.FirestoreUserRepository
+import com.shvoca.app.data.KanjiDatabase
+import com.shvoca.app.data.RegisterResult
+import com.shvoca.app.data.RemoteUserRepository
+import com.shvoca.app.data.UserProfile
+import com.shvoca.app.data.VerifyResult
+import com.shvoca.app.ui.theme.*
+import com.shvoca.app.util.rememberIsOnline
+import kotlinx.coroutines.launch
+
+private sealed class GateState {
+    object Loading : GateState()
+    object NoNicknameOffline : GateState()
+    data class NicknameEntry(val error: String? = null, val loading: Boolean = false) : GateState()
+    object ServiceDisabled : GateState()
+    data class Ready(val nickname: String, val canWrite: Boolean) : GateState()
+}
+
+// 앱 진입 게이트. 닉네임 등록 여부/서버 검증 결과에 따라 닉네임 입력 화면, 차단 화면,
+// 실제 앱 화면(content) 중 하나를 보여준다. content에는 오프라인 시 단어/단어장 쓰기 기능을
+// 막기 위한 canWrite 플래그가 전달된다.
+@Composable
+fun AppGate(
+    remoteRepo: RemoteUserRepository = remember { FirestoreUserRepository() },
+    content: @Composable (canWrite: Boolean) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val db = remember { KanjiDatabase.getInstance(context.applicationContext) }
+    val online by rememberIsOnline()
+
+    var localNickname by remember { mutableStateOf<String?>(null) }
+    var localLoaded by remember { mutableStateOf(false) }
+    var gate by remember { mutableStateOf<GateState>(GateState.Loading) }
+
+    LaunchedEffect(Unit) {
+        localNickname = db.kanjiDao().getUserProfileOnce()?.nickname
+        localLoaded = true
+    }
+
+    // 온라인 상태나 로컬 닉네임이 바뀔 때마다(오프라인->온라인 전환 포함) 게이트 상태를 다시 계산
+    LaunchedEffect(localLoaded, localNickname, online) {
+        if (!localLoaded) return@LaunchedEffect
+        val nickname = localNickname
+        if (nickname == null) {
+            gate = if (online) GateState.NicknameEntry() else GateState.NoNicknameOffline
+            return@LaunchedEffect
+        }
+        if (!online) {
+            gate = GateState.Ready(nickname, canWrite = false)
+            return@LaunchedEffect
+        }
+        gate = when (remoteRepo.verify(nickname)) {
+            VerifyResult.Valid -> GateState.Ready(nickname, canWrite = true)
+            VerifyResult.NotFound -> GateState.NicknameEntry(
+                error = "등록 정보를 확인할 수 없어요. 닉네임을 다시 등록해주세요."
+            )
+            VerifyResult.ServiceDisabled -> GateState.ServiceDisabled
+            is VerifyResult.Error -> GateState.Ready(nickname, canWrite = false)
+        }
+    }
+
+    fun submitNickname(name: String) {
+        gate = GateState.NicknameEntry(loading = true)
+        scope.launch {
+            when (val result = remoteRepo.register(name)) {
+                RegisterResult.Success -> {
+                    db.kanjiDao().setUserProfile(UserProfile(nickname = name))
+                    localNickname = name
+                }
+                RegisterResult.AlreadyTaken -> gate = GateState.NicknameEntry(error = "이미 사용 중인 닉네임이에요.")
+                RegisterResult.QuotaFull -> gate = GateState.NicknameEntry(error = "등록 가능한 인원이 가득 찼어요.")
+                RegisterResult.ServiceDisabled -> gate = GateState.ServiceDisabled
+                is RegisterResult.Error -> gate = GateState.NicknameEntry(error = result.message)
+            }
+        }
+    }
+
+    when (val state = gate) {
+        GateState.Loading -> LoadingScreen()
+        GateState.NoNicknameOffline -> BlockedScreen(
+            title = "인터넷 연결이 필요해요",
+            message = "처음 사용하려면 인터넷에 연결한 뒤 닉네임을 등록해야 해요."
+        )
+        GateState.ServiceDisabled -> BlockedScreen(
+            title = "서비스를 이용할 수 없어요",
+            message = "현재 이용이 제한되어 있어요."
+        )
+        is GateState.NicknameEntry -> NicknameEntryScreen(
+            error = state.error,
+            loading = state.loading,
+            onSubmit = { submitNickname(it) }
+        )
+        is GateState.Ready -> content(state.canWrite)
+    }
+}
+
+@Composable
+private fun LoadingScreen() {
+    Box(
+        modifier = Modifier.fillMaxSize().background(Paper),
+        contentAlignment = Alignment.Center
+    ) {
+        CircularProgressIndicator(color = Gold)
+    }
+}
+
+@Composable
+private fun BlockedScreen(title: String, message: String) {
+    Box(
+        modifier = Modifier.fillMaxSize().background(Paper).padding(32.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(title, color = Ink, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+            Spacer(Modifier.height(10.dp))
+            Text(message, color = Muted, fontSize = 14.sp)
+        }
+    }
+}
+
+@Composable
+private fun NicknameEntryScreen(error: String?, loading: Boolean, onSubmit: (String) -> Unit) {
+    var nickname by remember { mutableStateOf("") }
+
+    Box(
+        modifier = Modifier.fillMaxSize().background(Paper).padding(32.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+            Text("닉네임을 등록해주세요", color = Ink, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
+            Spacer(Modifier.height(6.dp))
+            Text("처음 사용하기 전에 닉네임 등록이 필요해요.", color = Muted, fontSize = 13.sp)
+            Spacer(Modifier.height(24.dp))
+            OutlinedTextField(
+                value = nickname,
+                onValueChange = { nickname = it },
+                singleLine = true,
+                placeholder = { Text("닉네임 입력", color = Muted, fontSize = 14.sp) },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                enabled = !loading,
+                modifier = Modifier.fillMaxWidth(),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = Gold, unfocusedBorderColor = Line,
+                    focusedTextColor = Ink, unfocusedTextColor = Ink,
+                    cursorColor = Gold,
+                    focusedContainerColor = Paper, unfocusedContainerColor = Paper
+                )
+            )
+            if (error != null) {
+                Spacer(Modifier.height(8.dp))
+                Text(error, color = Red, fontSize = 13.sp)
+            }
+            Spacer(Modifier.height(20.dp))
+            Button(
+                onClick = { if (nickname.isNotBlank()) onSubmit(nickname.trim()) },
+                enabled = !loading && nickname.isNotBlank(),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Ink, contentColor = Paper),
+                modifier = Modifier.fillMaxWidth().height(52.dp)
+            ) {
+                if (loading) {
+                    CircularProgressIndicator(color = Paper, modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                } else {
+                    Text("등록", fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}

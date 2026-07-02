@@ -1,0 +1,32 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // config/app 문서는 Firebase 콘솔에서 미리 한 번 만들어 둔다:
+    //   { enabled: true, maxUsers: <허용 인원 수>, registeredCount: 0 }
+    // 클라이언트는 등록(닉네임 생성) 시 registeredCount를 정확히 +1 하는
+    // update만 허용되고, enabled/maxUsers는 절대 바꿀 수 없다.
+    match /config/app {
+      allow read: if true;
+      allow update: if
+        request.resource.data.maxUsers == resource.data.maxUsers &&
+        request.resource.data.enabled == resource.data.enabled &&
+        request.resource.data.registeredCount == resource.data.registeredCount + 1 &&
+        resource.data.enabled == true &&
+        resource.data.registeredCount < resource.data.maxUsers;
+      allow create, delete: if false;
+    }
+
+    // nicknames/{nickname} 문서 존재 자체가 "등록된 사용자"의 증거.
+    // 정원이 남아있고 서비스가 켜져 있을 때만 생성 가능, 이후 수정/삭제는 클라이언트에서 불가
+    // (차단하고 싶으면 콘솔에서 직접 문서를 지우면 됨).
+    match /nicknames/{nickname} {
+      allow read: if true;
+      allow create: if
+        get(/databases/$(database)/documents/config/app).data.enabled == true &&
+        get(/databases/$(database)/documents/config/app).data.registeredCount <
+          get(/databases/$(database)/documents/config/app).data.maxUsers;
+      allow update, delete: if false;
+    }
+  }
+}

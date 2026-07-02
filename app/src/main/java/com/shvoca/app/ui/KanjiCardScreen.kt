@@ -1,4 +1,4 @@
-package com.baekseok.shvoca.ui
+package com.shvoca.app.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -13,7 +13,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.ui.res.painterResource
-import com.baekseok.shvoca.R
+import com.shvoca.app.R
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -52,9 +52,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.baekseok.shvoca.data.KanjiDatabase
-import com.baekseok.shvoca.data.KanjiWord
-import com.baekseok.shvoca.ui.theme.*
+import com.shvoca.app.data.KanjiDatabase
+import com.shvoca.app.data.KanjiWord
+import com.shvoca.app.ui.theme.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 

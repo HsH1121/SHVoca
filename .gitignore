@@ -10,3 +10,4 @@ app/release
 .externalNativeBuild
 .cxx
 local.properties
+/app/google-services.json

@@ -1,4 +1,4 @@
-package com.baekseok.shvoca.ui
+package com.shvoca.app.ui
 
 import android.Manifest
 import android.content.Context
@@ -33,11 +33,11 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
-import com.baekseok.shvoca.BuildConfig
-import com.baekseok.shvoca.R
-import com.baekseok.shvoca.data.KanjiDatabase
-import com.baekseok.shvoca.data.KanjiWord
-import com.baekseok.shvoca.ui.theme.*
+import com.shvoca.app.BuildConfig
+import com.shvoca.app.R
+import com.shvoca.app.data.KanjiDatabase
+import com.shvoca.app.data.KanjiWord
+import com.shvoca.app.ui.theme.*
 import com.google.ai.client.generativeai.GenerativeModel
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
@@ -59,7 +59,7 @@ private enum class Phase { Pick, Loading }
 private fun createImageUri(context: Context): Uri {
     val dir = File(context.cacheDir, "images").also { it.mkdirs() }
     val file = File(dir, "photo_${System.currentTimeMillis()}.jpg")
-    return FileProvider.getUriForFile(context, "com.baekseok.shvoca.fileprovider", file)
+    return FileProvider.getUriForFile(context, "com.shvoca.app.fileprovider", file)
 }
 
 private fun buildRecognizer(languageType: String): TextRecognizer = when (languageType) {

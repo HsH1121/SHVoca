@@ -1,6 +1,6 @@
 @file:OptIn(ExperimentalMaterial3Api::class)
 
-package com.baekseok.shvoca.ui
+package com.shvoca.app.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -16,7 +16,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.ui.res.painterResource
-import com.baekseok.shvoca.R
+import com.shvoca.app.R
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material3.*
@@ -31,10 +31,10 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
-import com.baekseok.shvoca.data.KanjiDatabase
-import com.baekseok.shvoca.data.KanjiWord
-import com.baekseok.shvoca.data.VocabBook
-import com.baekseok.shvoca.ui.theme.*
+import com.shvoca.app.data.KanjiDatabase
+import com.shvoca.app.data.KanjiWord
+import com.shvoca.app.data.VocabBook
+import com.shvoca.app.ui.theme.*
 import kotlinx.coroutines.launch
 
 private enum class HideMode { NONE, KANJI, MEANING }
@@ -47,6 +47,7 @@ private fun parseHideMode(value: String): HideMode =
 @Composable
 fun WordListScreen(
     language: String,
+    canWrite: Boolean,
     onBack: () -> Unit,
     onWordSelected: (startIndex: Int, wordIds: List<Int>?) -> Unit,
     onShuffle: (wordIds: List<Int>?) -> Unit,
@@ -111,7 +112,7 @@ fun WordListScreen(
                 fontWeight = FontWeight.ExtraBold,
                 modifier = Modifier.weight(1f)
             )
-            if (book != null) {
+            if (book != null && canWrite) {
                 IconButton(onClick = { editMode = !editMode }) {
                     Icon(
                         painter = painterResource(R.drawable.ic_edit),

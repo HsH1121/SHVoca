@@ -3,14 +3,15 @@ plugins {
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.ksp)
+    alias(libs.plugins.google.services)
 }
 
 android {
-    namespace = "com.baekseok.shvoca"
+    namespace = "com.shvoca.app"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.baekseok.shvoca"
+        applicationId = "com.shvoca.app"
         minSdk = 33          // Android 13 이상 (다이나믹 컬러·예측형 백·스플래시 모두 지원)
         targetSdk = 35
         versionCode = 1
@@ -78,4 +79,8 @@ dependencies {
     implementation(libs.mlkit.text.recognition.chinese)
     implementation(libs.mlkit.text.recognition.korean)
     implementation(libs.generativeai)
+
+    implementation(platform(libs.firebase.bom))
+    implementation(libs.firebase.firestore.ktx)
+    implementation(libs.kotlinx.coroutines.play.services)
 }

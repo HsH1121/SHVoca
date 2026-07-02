@@ -1,4 +1,4 @@
-package com.baekseok.shvoca.ui
+package com.shvoca.app.ui
 
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.ui.Modifier
@@ -9,7 +9,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.baekseok.shvoca.ui.theme.Line
+import com.shvoca.app.ui.theme.Line
 
 // 단어장 / 단어 목록 / 단어 확인 화면에서 공통으로 쓰는 오른쪽 끝 스크롤바.
 fun Modifier.verticalScrollbar(
