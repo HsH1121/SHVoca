@@ -58,11 +58,10 @@ fun LanguageSelectScreen(canWrite: Boolean, onLanguageSelected: (String) -> Unit
             .fillMaxSize()
             .background(Paper)
             .statusBarsPadding()
-            .padding(horizontal = 20.dp)
             .padding(top = 32.dp, bottom = 28.dp)
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
@@ -83,28 +82,32 @@ fun LanguageSelectScreen(canWrite: Boolean, onLanguageSelected: (String) -> Unit
             }
         }
         Spacer(Modifier.height(6.dp))
-        Text("학습할 단어장을 선택하세요.", color = Muted, fontSize = 13.sp)
+        Text("학습할 단어장을 선택하세요.", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 20.dp))
         Spacer(Modifier.height(28.dp))
 
         if (books.isEmpty()) {
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 20.dp), contentAlignment = Alignment.Center) {
                 Text("단어장이 없습니다", color = Muted, fontSize = 14.sp)
             }
         } else {
             val listState = rememberLazyListState()
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.weight(1f).verticalScrollbar(listState),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                items(books) { book ->
-                    BookCard(
-                        book     = book,
-                        canWrite = canWrite,
-                        onClick  = { onLanguageSelected(book.name) },
-                        onEdit   = { editTarget = book }
-                    )
+            Box(Modifier.weight(1f)) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(start = 20.dp, end = 26.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    items(books) { book ->
+                        BookCard(
+                            book     = book,
+                            canWrite = canWrite,
+                            onClick  = { onLanguageSelected(book.name) },
+                            onEdit   = { editTarget = book }
+                        )
+                    }
                 }
+                VerticalScrollbar(listState)
             }
         }
     }

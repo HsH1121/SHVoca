@@ -327,11 +327,10 @@ fun PhotoWordReviewScreen(
             .fillMaxSize()
             .background(Paper)
             .statusBarsPadding()
-            .padding(horizontal = 20.dp)
             .padding(top = 32.dp, bottom = 28.dp)
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onBack) {
@@ -363,25 +362,30 @@ fun PhotoWordReviewScreen(
         Spacer(Modifier.height(6.dp))
         Text(
             "${editWords.size}개 단어 인식됨 · ${selectedCount}개 선택",
-            color = Muted, fontSize = 13.sp
+            color = Muted, fontSize = 13.sp,
+            modifier = Modifier.padding(horizontal = 20.dp)
         )
         Spacer(Modifier.height(14.dp))
         val listState = rememberLazyListState()
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.weight(1f).verticalScrollbar(listState),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            itemsIndexed(editWords) { idx, word ->
-                ParsedWordCard(
-                    languageType = languageType,
-                    word = word, selected = selected[idx],
-                    label1 = label1, label2 = label2,
-                    onToggle = { selected = selected.toMutableList().also { it[idx] = !it[idx] } },
-                    onChange = { t -> editWords = editWords.toMutableList().also { it[idx] = t } },
-                    onDelete = { removeWord(idx) }
-                )
+        Box(Modifier.weight(1f)) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 20.dp, end = 26.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                itemsIndexed(editWords) { idx, word ->
+                    ParsedWordCard(
+                        languageType = languageType,
+                        word = word, selected = selected[idx],
+                        label1 = label1, label2 = label2,
+                        onToggle = { selected = selected.toMutableList().also { it[idx] = !it[idx] } },
+                        onChange = { t -> editWords = editWords.toMutableList().also { it[idx] = t } },
+                        onDelete = { removeWord(idx) }
+                    )
+                }
             }
+            VerticalScrollbar(listState)
         }
         Spacer(Modifier.height(12.dp))
         Button(
@@ -397,7 +401,7 @@ fun PhotoWordReviewScreen(
             enabled = selectedCount > 0,
             shape = RoundedCornerShape(12.dp),
             colors = ButtonDefaults.buttonColors(containerColor = Ink, contentColor = Paper),
-            modifier = Modifier.fillMaxWidth().height(52.dp)
+            modifier = Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 20.dp)
         ) { Text("${selectedCount}개 추가") }
     }
 }

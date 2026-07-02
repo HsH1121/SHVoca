@@ -90,11 +90,10 @@ fun WordListScreen(
             .fillMaxSize()
             .background(Paper)
             .statusBarsPadding()
-            .padding(horizontal = 20.dp)
             .padding(top = 32.dp, bottom = 28.dp)
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onBack) {
@@ -130,11 +129,11 @@ fun WordListScreen(
             }
         }
         Spacer(Modifier.height(6.dp))
-        Text("${displayWords.size} 단어", color = Muted, fontSize = 13.sp)
+        Text("${displayWords.size} 단어", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 20.dp))
         Spacer(Modifier.height(14.dp))
 
         if (words.isNotEmpty()) {
-            Row(modifier = Modifier.fillMaxWidth()) {
+            Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterTab("전체 보기", selected = hideMode == HideMode.NONE) { selectHideMode(HideMode.NONE) }
                     FilterTab("원문 가리기", selected = hideMode == HideMode.KANJI) { selectHideMode(HideMode.KANJI) }
@@ -158,18 +157,20 @@ fun WordListScreen(
         }
 
         if (words.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxSize().padding(horizontal = 20.dp), contentAlignment = Alignment.Center) {
                 Text("단어가 없습니다", color = Muted, fontSize = 14.sp)
             }
         } else if (displayWords.isEmpty()) {
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 20.dp), contentAlignment = Alignment.Center) {
                 Text("북마크한 단어가 없어요.", color = Muted, fontSize = 14.sp)
             }
         } else {
             val listState = rememberLazyListState()
+            Box(Modifier.weight(1f)) {
             LazyColumn(
                 state = listState,
-                modifier = Modifier.weight(1f).verticalScrollbar(listState)
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 20.dp, end = 26.dp)
             ) {
                 itemsIndexed(displayWords) { pos, (index, word) ->
                     Row(
@@ -253,10 +254,12 @@ fun WordListScreen(
                     }
                 }
             }
+            VerticalScrollbar(listState)
+            }
 
             Spacer(Modifier.height(16.dp))
 
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(horizontal = 20.dp)) {
                 Button(
                     onClick = {
                         onShuffle(if (showBookmarkedOnly) displayWords.map { it.value.id } else null)
