@@ -14,6 +14,9 @@ abstract class KanjiDao {
     @Query("SELECT * FROM kanji_words WHERE language = :language ORDER BY id ASC")
     abstract fun getByLanguage(language: String): Flow<List<KanjiWord>>
 
+    @Query("SELECT * FROM kanji_words WHERE language = :language ORDER BY id ASC")
+    abstract suspend fun getByLanguageOnce(language: String): List<KanjiWord>
+
     @Query("SELECT * FROM vocab_books WHERE name = :name LIMIT 1")
     abstract fun getBookByName(name: String): Flow<VocabBook?>
 
@@ -45,6 +48,9 @@ abstract class KanjiDao {
         ORDER BY vb.id ASC
     """)
     abstract fun getBookSummaries(): Flow<List<BookSummary>>
+
+    @Query("SELECT * FROM vocab_books ORDER BY id ASC")
+    abstract suspend fun getAllBooksOnce(): List<VocabBook>
 
     @Insert
     abstract suspend fun insertBook(book: VocabBook)
