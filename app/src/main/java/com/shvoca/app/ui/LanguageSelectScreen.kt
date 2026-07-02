@@ -71,6 +71,7 @@ fun LanguageSelectScreen(canWrite: Boolean, onLanguageSelected: (String) -> Unit
     var showAddDialog by remember { mutableStateOf(false) }
     var editTarget    by remember { mutableStateOf<BookSummary?>(null) }
 
+    var showBackupMenu by remember { mutableStateOf(false) }
     var importPreview by remember { mutableStateOf<ImportPreview?>(null) }
     var importError    by remember { mutableStateOf<String?>(null) }
     var importSummary  by remember { mutableStateOf<ImportSummary?>(null) }
@@ -122,21 +123,11 @@ fun LanguageSelectScreen(canWrite: Boolean, onLanguageSelected: (String) -> Unit
                 fontWeight = FontWeight.ExtraBold,
                 modifier = Modifier.weight(1f)
             )
-            IconButton(onClick = {
-                val date = SimpleDateFormat("yyyyMMdd_HHmm", Locale.getDefault()).format(Date())
-                exportLauncher.launch("shvoca_backup_$date.json")
-            }) {
-                Icon(
-                    imageVector = Icons.Default.FileDownload,
-                    contentDescription = "단어장 내보내기",
-                    tint = Ink
-                )
-            }
             if (canWrite) {
-                IconButton(onClick = { importLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) }) {
+                IconButton(onClick = { showBackupMenu = true }) {
                     Icon(
-                        imageVector = Icons.Default.FileUpload,
-                        contentDescription = "단어장 가져오기",
+                        imageVector = Icons.Default.FileDownload,
+                        contentDescription = "단어장 내보내기/가져오기",
                         tint = Ink
                     )
                 }
@@ -191,6 +182,21 @@ fun LanguageSelectScreen(canWrite: Boolean, onLanguageSelected: (String) -> Unit
                     db.kanjiDao().insertBook(VocabBook(name = name, languageType = langType))
                 }
                 showAddDialog = false
+            }
+        )
+    }
+
+    if (showBackupMenu) {
+        BackupMenuDialog(
+            onDismiss = { showBackupMenu = false },
+            onExport = {
+                showBackupMenu = false
+                val date = SimpleDateFormat("yyyyMMdd_HHmm", Locale.getDefault()).format(Date())
+                exportLauncher.launch("shvoca_backup_$date.json")
+            },
+            onImport = {
+                showBackupMenu = false
+                importLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
             }
         )
     }
@@ -384,6 +390,49 @@ private fun DuplicateBookRow(book: BackupBook, selected: DuplicateAction, onSele
                     fontSize = 12.sp,
                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
                 )
+            }
+        }
+    }
+}
+
+// ── 내보내기/가져오기 선택 다이얼로그 ────────────────────────────────────────────
+
+@Composable
+private fun BackupMenuDialog(onDismiss: () -> Unit, onExport: () -> Unit, onImport: () -> Unit) {
+    Dialog(onDismissRequest = onDismiss) {
+        Card(
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = CardBg)
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 20.dp)) {
+                Text("단어장 백업", color = Ink, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+                Spacer(Modifier.height(20.dp))
+
+                Button(
+                    onClick = onExport,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Ink, contentColor = Paper),
+                    modifier = Modifier.fillMaxWidth().height(52.dp)
+                ) {
+                    Icon(imageVector = Icons.Default.FileDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("내보내기", fontWeight = FontWeight.Bold)
+                }
+                Spacer(Modifier.height(10.dp))
+                Button(
+                    onClick = onImport,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Paper),
+                    modifier = Modifier.fillMaxWidth().height(52.dp)
+                ) {
+                    Icon(imageVector = Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("가져오기", fontWeight = FontWeight.Bold)
+                }
+                Spacer(Modifier.height(12.dp))
+                TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End)) {
+                    Text("취소", color = Muted)
+                }
             }
         }
     }
