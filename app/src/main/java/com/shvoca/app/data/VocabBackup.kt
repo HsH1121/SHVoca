@@ -24,7 +24,7 @@ data class BackupBook(
     val words: List<BackupWord>
 )
 
-enum class DuplicateAction { SKIP, MERGE }
+enum class DuplicateAction { SKIP, MERGE, SEPARATE }
 
 data class ImportPreview(
     val newBooks: List<BackupBook>,
@@ -36,8 +36,26 @@ data class ImportSummary(
     val addedWords: Int,
     val mergedBooks: Int,
     val mergedWords: Int,
+    val separatedBooks: Int,
+    val separatedWords: Int,
     val skippedBooks: Int
 )
+
+// 이름 끝이 " (n)" 형식이면 그 숫자를 n+1로 올려서 다음 후보를 만들고, 아니면 " (2)"부터
+// 시작한다. existingNames와 겹치면 겹치지 않을 때까지 계속 올린다.
+private val TRAILING_NUMBER = Regex("""^(.*) \((\d+)\)$""")
+
+fun nextAvailableBookName(name: String, existingNames: Set<String>): String {
+    val match = TRAILING_NUMBER.find(name)
+    val base = match?.groupValues?.get(1) ?: name
+    var n = (match?.groupValues?.get(2)?.toIntOrNull() ?: 1) + 1
+    var candidate = "$base ($n)"
+    while (candidate in existingNames) {
+        n++
+        candidate = "$base ($n)"
+    }
+    return candidate
+}
 
 suspend fun exportVocabToJson(dao: KanjiDao): String {
     val books = dao.getAllBooksOnce()
@@ -115,11 +133,18 @@ suspend fun applyImport(
     var addedWords = 0
     var mergedBooks = 0
     var mergedWords = 0
+    var separatedBooks = 0
+    var separatedWords = 0
     var skippedBooks = 0
+
+    // 분리로 새로 만든 이름까지 계속 추적해서, 같은 이름의 단어장이 이번 가져오기 안에
+    // 여러 개 겹쳐도 서로 충돌 없이 (2), (3)... 으로 순서대로 붙게 한다.
+    val usedNames = dao.getAllBooksOnce().map { it.name }.toMutableSet()
 
     for (book in preview.newBooks) {
         dao.insertBook(VocabBook(name = book.name, languageType = book.languageType, hideMode = book.hideMode))
         dao.insertAll(book.words.map { it.toKanjiWord(book.name) })
+        usedNames.add(book.name)
         addedBooks++
         addedWords += book.words.size
     }
@@ -132,10 +157,18 @@ suspend fun applyImport(
                 mergedBooks++
                 mergedWords += book.words.size
             }
+            DuplicateAction.SEPARATE -> {
+                val newName = nextAvailableBookName(book.name, usedNames)
+                usedNames.add(newName)
+                dao.insertBook(VocabBook(name = newName, languageType = book.languageType, hideMode = book.hideMode))
+                dao.insertAll(book.words.map { it.toKanjiWord(newName) })
+                separatedBooks++
+                separatedWords += book.words.size
+            }
         }
     }
 
-    return ImportSummary(addedBooks, addedWords, mergedBooks, mergedWords, skippedBooks)
+    return ImportSummary(addedBooks, addedWords, mergedBooks, mergedWords, separatedBooks, separatedWords, skippedBooks)
 }
 
 private fun BackupWord.toKanjiWord(language: String) = KanjiWord(

@@ -269,7 +269,11 @@ fun LanguageSelectScreen(canWrite: Boolean, onLanguageSelected: (String) -> Unit
                     Text("새 단어장 ${summary.addedBooks}개 · 단어 ${summary.addedWords}개 추가", color = Muted, fontSize = 13.sp)
                     if (summary.mergedBooks > 0) {
                         Spacer(Modifier.height(6.dp))
-                        Text("기존 단어장 ${summary.mergedBooks}개에 단어 ${summary.mergedWords}개 추가", color = Muted, fontSize = 13.sp)
+                        Text("기존 단어장 ${summary.mergedBooks}개에 단어 ${summary.mergedWords}개 합치기", color = Muted, fontSize = 13.sp)
+                    }
+                    if (summary.separatedBooks > 0) {
+                        Spacer(Modifier.height(6.dp))
+                        Text("별도 단어장 ${summary.separatedBooks}개로 분리 · 단어 ${summary.separatedWords}개 추가", color = Muted, fontSize = 13.sp)
                     }
                     if (summary.skippedBooks > 0) {
                         Spacer(Modifier.height(6.dp))
@@ -363,33 +367,35 @@ private fun ImportConfirmDialog(
 
 @Composable
 private fun DuplicateBookRow(book: BackupBook, selected: DuplicateAction, onSelect: (DuplicateAction) -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
+    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
         Text(
             "${book.name} (${book.words.size}단어)",
             color = Ink,
-            fontSize = 14.sp,
-            modifier = Modifier.weight(1f)
+            fontSize = 14.sp
         )
-        listOf(DuplicateAction.SKIP to "건너뛰기", DuplicateAction.MERGE to "추가").forEach { (action, label) ->
-            val isSelected = selected == action
-            Box(
-                modifier = Modifier
-                    .padding(start = 6.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(if (isSelected) Gold.copy(alpha = 0.25f) else Line)
-                    .border(1.dp, if (isSelected) Gold else Line, RoundedCornerShape(8.dp))
-                    .clickable { onSelect(action) }
-                    .padding(horizontal = 10.dp, vertical = 6.dp)
-            ) {
-                Text(
-                    label,
-                    color = if (isSelected) Gold else Muted,
-                    fontSize = 12.sp,
-                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
-                )
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(
+                DuplicateAction.SKIP to "건너뛰기",
+                DuplicateAction.MERGE to "합치기",
+                DuplicateAction.SEPARATE to "분리"
+            ).forEach { (action, label) ->
+                val isSelected = selected == action
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (isSelected) Gold.copy(alpha = 0.25f) else Line)
+                        .border(1.dp, if (isSelected) Gold else Line, RoundedCornerShape(8.dp))
+                        .clickable { onSelect(action) }
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        label,
+                        color = if (isSelected) Gold else Muted,
+                        fontSize = 12.sp,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                    )
+                }
             }
         }
     }
