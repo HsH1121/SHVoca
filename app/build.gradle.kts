@@ -6,6 +6,17 @@ plugins {
     alias(libs.plugins.google.services)
 }
 
+// local.properties는 git에 안 올라가는 파일이라 서명/API 키처럼 유출되면 안 되는 값들을
+// 여기서 읽는다. 없는 값은 null로 두고, 릴리즈 서명은 값이 다 있을 때만 설정한다
+// (키스토어 없는 환경에서도 assembleRelease가 최소한 빌드는 되게 하기 위함).
+fun localProperty(key: String): String? =
+    rootProject.file("local.properties")
+        .takeIf { it.exists() }
+        ?.readLines()
+        ?.firstOrNull { it.startsWith("$key=") }
+        ?.substringAfter("=")
+        ?.takeIf { it.isNotBlank() }
+
 android {
     namespace = "com.shvoca.app"
     compileSdk = 35
@@ -17,23 +28,35 @@ android {
         versionCode = 1
         versionName = "1.0"
 
-        val geminiKey = rootProject.file("local.properties")
-            .takeIf { it.exists() }
-            ?.readLines()
-            ?.firstOrNull { it.startsWith("GEMINI_API_KEY=") }
-            ?.substringAfter("=")
-            ?: ""
-        buildConfigField("String", "GEMINI_API_KEY", "\"$geminiKey\"")
+        buildConfigField("String", "GEMINI_API_KEY", "\"${localProperty("GEMINI_API_KEY") ?: ""}\"")
+    }
+
+    val releaseStoreFile = localProperty("RELEASE_STORE_FILE")
+    val releaseStorePassword = localProperty("RELEASE_STORE_PASSWORD")
+    val releaseKeyAlias = localProperty("RELEASE_KEY_ALIAS")
+    val releaseKeyPassword = localProperty("RELEASE_KEY_PASSWORD")
+
+    signingConfigs {
+        if (releaseStoreFile != null && releaseStorePassword != null && releaseKeyAlias != null && releaseKeyPassword != null) {
+            create("release") {
+                storeFile = rootProject.file(releaseStoreFile)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
     }
 
     buildTypes {
         release {
-            // 학습용이라 난독화는 꺼둔다. 배포 시 true로 바꾸면 됨.
-            isMinifyEnabled = false
+            // 테스터 배포용 릴리즈 빌드: debuggable=false로 run-as 등을 통한 로컬 DB 접근을
+            // 막고, 난독화를 켜서 최소한의 리버스엔지니어링 저항을 준다.
+            isMinifyEnabled = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            signingConfigs.findByName("release")?.let { signingConfig = it }
         }
     }
 
