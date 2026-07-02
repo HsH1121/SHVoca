@@ -409,25 +409,29 @@ private fun BackupMenuDialog(onDismiss: () -> Unit, onExport: () -> Unit, onImpo
                 Spacer(Modifier.height(20.dp))
 
                 Button(
-                    onClick = onExport,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Ink, contentColor = Paper),
-                    modifier = Modifier.fillMaxWidth().height(52.dp)
-                ) {
-                    Icon(imageVector = Icons.Default.FileDownload, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("내보내기", fontWeight = FontWeight.Bold)
-                }
-                Spacer(Modifier.height(10.dp))
-                Button(
                     onClick = onImport,
                     shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Paper),
-                    modifier = Modifier.fillMaxWidth().height(52.dp)
+                    colors = ButtonDefaults.buttonColors(containerColor = Ink, contentColor = Paper),
+                    modifier = Modifier.fillMaxWidth().height(80.dp)
                 ) {
-                    Icon(imageVector = Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("가져오기", fontWeight = FontWeight.Bold)
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(imageVector = Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(28.dp))
+                        Spacer(Modifier.height(6.dp))
+                        Text("가져오기", fontSize = 13.sp)
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+                OutlinedButton(
+                    onClick = onExport,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Ink),
+                    modifier = Modifier.fillMaxWidth().height(80.dp)
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(imageVector = Icons.Default.FileDownload, contentDescription = null, modifier = Modifier.size(28.dp))
+                        Spacer(Modifier.height(6.dp))
+                        Text("내보내기", fontSize = 13.sp)
+                    }
                 }
                 Spacer(Modifier.height(12.dp))
                 TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End)) {
