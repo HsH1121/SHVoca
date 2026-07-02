@@ -1,4 +1,4 @@
-package com.baekseok.shvoca.ui
+package com.shvoca.app.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -14,7 +14,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.*
 import androidx.compose.ui.res.painterResource
-import com.baekseok.shvoca.R
+import com.shvoca.app.R
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -26,10 +26,10 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
-import com.baekseok.shvoca.data.BookSummary
-import com.baekseok.shvoca.data.KanjiDatabase
-import com.baekseok.shvoca.data.VocabBook
-import com.baekseok.shvoca.ui.theme.*
+import com.shvoca.app.data.BookSummary
+import com.shvoca.app.data.KanjiDatabase
+import com.shvoca.app.data.VocabBook
+import com.shvoca.app.ui.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
@@ -43,7 +43,7 @@ private fun langColor(type: String): Color = when (type) {
 }
 
 @Composable
-fun LanguageSelectScreen(onLanguageSelected: (String) -> Unit) {
+fun LanguageSelectScreen(canWrite: Boolean, onLanguageSelected: (String) -> Unit) {
     val context = LocalContext.current
     val db      = remember { KanjiDatabase.getInstance(context.applicationContext) }
     val scope   = rememberCoroutineScope()
@@ -72,12 +72,14 @@ fun LanguageSelectScreen(onLanguageSelected: (String) -> Unit) {
                 fontWeight = FontWeight.ExtraBold,
                 modifier = Modifier.weight(1f)
             )
-            IconButton(onClick = { showAddDialog = true }) {
-                Icon(
-                    imageVector = Icons.Default.Add,
-                    contentDescription = "단어장 추가",
-                    tint = Ink
-                )
+            if (canWrite) {
+                IconButton(onClick = { showAddDialog = true }) {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = "단어장 추가",
+                        tint = Ink
+                    )
+                }
             }
         }
         Spacer(Modifier.height(6.dp))
@@ -97,9 +99,10 @@ fun LanguageSelectScreen(onLanguageSelected: (String) -> Unit) {
             ) {
                 items(books) { book ->
                     BookCard(
-                        book    = book,
-                        onClick = { onLanguageSelected(book.name) },
-                        onEdit  = { editTarget = book }
+                        book     = book,
+                        canWrite = canWrite,
+                        onClick  = { onLanguageSelected(book.name) },
+                        onEdit   = { editTarget = book }
                     )
                 }
             }
@@ -151,7 +154,7 @@ fun LanguageSelectScreen(onLanguageSelected: (String) -> Unit) {
 // ── 단어장 카드 ────────────────────────────────────────────────────────────────
 
 @Composable
-private fun BookCard(book: BookSummary, onClick: () -> Unit, onEdit: () -> Unit) {
+private fun BookCard(book: BookSummary, canWrite: Boolean, onClick: () -> Unit, onEdit: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -182,18 +185,20 @@ private fun BookCard(book: BookSummary, onClick: () -> Unit, onEdit: () -> Unit)
 
         Column(horizontalAlignment = Alignment.End) {
             Text("${book.count}단어", color = Muted, fontSize = 13.sp)
-            Spacer(Modifier.height(8.dp))
-            Icon(
-                painter = painterResource(R.drawable.ic_edit),
-                contentDescription = "수정",
-                tint = Muted,
-                modifier = Modifier
-                    .size(18.dp)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) { onEdit() }
-            )
+            if (canWrite) {
+                Spacer(Modifier.height(8.dp))
+                Icon(
+                    painter = painterResource(R.drawable.ic_edit),
+                    contentDescription = "수정",
+                    tint = Muted,
+                    modifier = Modifier
+                        .size(18.dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { onEdit() }
+                )
+            }
         }
     }
 }

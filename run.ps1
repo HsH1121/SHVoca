@@ -2,7 +2,7 @@ $SDK      = "C:\Users\eju20\AppData\Local\Android\Sdk"
 $EMULATOR = "$SDK\emulator\emulator.exe"
 $ADB      = "$SDK\platform-tools\adb.exe"
 $AVD      = "Galaxy_S25_API35"
-$PKG      = "com.baekseok.shvoca"
+$PKG      = "com.shvoca.app"
 
 # 1. 에뮬레이터가 이미 켜져 있는지 확인
 $running = & $ADB devices 2>$null | Select-String "emulator"

@@ -1,4 +1,4 @@
-package com.baekseok.shvoca.data
+package com.shvoca.app.data
 
 import androidx.room.*
 import kotlinx.coroutines.flow.Flow
@@ -74,4 +74,15 @@ abstract class KanjiDao {
         deleteWordsByBook(book.name)
         deleteBook(book)
     }
+
+    // ── 사용자 프로필(닉네임) ────────────────────────────────────────────────
+
+    @Query("SELECT * FROM user_profile WHERE id = 0 LIMIT 1")
+    abstract fun getUserProfile(): Flow<UserProfile?>
+
+    @Query("SELECT * FROM user_profile WHERE id = 0 LIMIT 1")
+    abstract suspend fun getUserProfileOnce(): UserProfile?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    abstract suspend fun setUserProfile(profile: UserProfile)
 }

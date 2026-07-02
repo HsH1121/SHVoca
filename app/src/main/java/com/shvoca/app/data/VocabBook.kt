@@ -1,4 +1,4 @@
-package com.baekseok.shvoca.data
+package com.shvoca.app.data
 
 import androidx.room.Entity
 import androidx.room.PrimaryKey

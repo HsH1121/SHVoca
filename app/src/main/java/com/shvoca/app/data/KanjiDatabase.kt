@@ -1,4 +1,4 @@
-package com.baekseok.shvoca.data
+package com.shvoca.app.data
 
 import android.content.Context
 import androidx.room.Database
@@ -10,7 +10,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
-@Database(entities = [KanjiWord::class, VocabBook::class], version = 6)
+@Database(entities = [KanjiWord::class, VocabBook::class, UserProfile::class], version = 7)
 abstract class KanjiDatabase : RoomDatabase() {
     abstract fun kanjiDao(): KanjiDao
 
@@ -59,10 +59,21 @@ abstract class KanjiDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `user_profile` (
+                        `id` INTEGER NOT NULL PRIMARY KEY,
+                        `nickname` TEXT NOT NULL
+                    )
+                """)
+            }
+        }
+
         fun getInstance(context: Context): KanjiDatabase =
             INSTANCE ?: synchronized(this) {
                 Room.databaseBuilder(context.applicationContext, KanjiDatabase::class.java, "kanji_db")
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                     .addCallback(object : Callback() {
                         override fun onCreate(db: SupportSQLiteDatabase) {
                             super.onCreate(db)

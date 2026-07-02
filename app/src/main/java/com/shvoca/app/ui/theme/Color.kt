@@ -1,4 +1,4 @@
-package com.baekseok.shvoca.ui.theme
+package com.shvoca.app.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
