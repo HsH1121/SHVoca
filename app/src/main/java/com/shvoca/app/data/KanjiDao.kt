@@ -85,4 +85,7 @@ abstract class KanjiDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     abstract suspend fun setUserProfile(profile: UserProfile)
+
+    @Query("UPDATE user_profile SET blocked = :blocked WHERE id = 0")
+    abstract suspend fun setBlocked(blocked: Boolean)
 }

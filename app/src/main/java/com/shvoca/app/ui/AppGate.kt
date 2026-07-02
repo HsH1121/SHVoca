@@ -48,15 +48,22 @@ fun AppGate(
     val online by rememberIsOnline()
 
     var localNickname by remember { mutableStateOf<String?>(null) }
+    var localBlocked by remember { mutableStateOf(false) }
     var localLoaded by remember { mutableStateOf(false) }
     var gate by remember { mutableStateOf<GateState>(GateState.Loading) }
 
     LaunchedEffect(Unit) {
-        localNickname = db.kanjiDao().getUserProfileOnce()?.nickname
+        val profile = db.kanjiDao().getUserProfileOnce()
+        localNickname = profile?.nickname
+        localBlocked = profile?.blocked ?: false
         localLoaded = true
     }
 
-    // 온라인 상태나 로컬 닉네임이 바뀔 때마다(오프라인->온라인 전환 포함) 게이트 상태를 다시 계산
+    // 온라인 상태나 로컬 닉네임이 바뀔 때마다(오프라인->온라인 전환 포함) 게이트 상태를 다시 계산.
+    // 온라인일 때 서버가 기기 차단을 확인해주면 localBlocked를 로컬에도 남겨서, 이후 오프라인이어도
+    // 그 값을 우선 적용해 차단이 풀리지 않도록 한다. 반대로 차단이 아닌 결과가 오면(verify는 차단
+    // 여부를 제일 먼저 체크하므로, DeviceBlocked가 아니라는 것 자체가 "현재 차단 아님"의 확실한
+    // 신호다) localBlocked를 즉시 해제한다.
     LaunchedEffect(localLoaded, localNickname, online) {
         if (!localLoaded) return@LaunchedEffect
         val nickname = localNickname
@@ -65,17 +72,40 @@ fun AppGate(
             return@LaunchedEffect
         }
         if (!online) {
-            gate = GateState.Ready(nickname, canWrite = false)
+            gate = if (localBlocked) GateState.DeviceBlocked else GateState.Ready(nickname, canWrite = false)
             return@LaunchedEffect
         }
+
+        suspend fun clearLocalBlockIfNeeded() {
+            if (localBlocked) {
+                localBlocked = false
+                db.kanjiDao().setBlocked(false)
+            }
+        }
+
         gate = when (remoteRepo.verify(nickname, deviceId)) {
-            VerifyResult.Valid -> GateState.Ready(nickname, canWrite = true)
-            VerifyResult.NotFound -> GateState.NicknameEntry(
-                error = "등록 정보를 확인할 수 없어요. 닉네임을 다시 등록해주세요."
-            )
-            VerifyResult.ServiceDisabled -> GateState.ServiceDisabled
-            VerifyResult.DeviceBlocked -> GateState.DeviceBlocked
-            is VerifyResult.Error -> GateState.Ready(nickname, canWrite = false)
+            VerifyResult.Valid -> {
+                clearLocalBlockIfNeeded()
+                GateState.Ready(nickname, canWrite = true)
+            }
+            VerifyResult.NotFound -> {
+                clearLocalBlockIfNeeded()
+                GateState.NicknameEntry(error = "등록 정보를 확인할 수 없어요. 닉네임을 다시 등록해주세요.")
+            }
+            VerifyResult.ServiceDisabled -> {
+                clearLocalBlockIfNeeded()
+                GateState.ServiceDisabled
+            }
+            VerifyResult.DeviceBlocked -> {
+                if (!localBlocked) {
+                    localBlocked = true
+                    db.kanjiDao().setBlocked(true)
+                }
+                GateState.DeviceBlocked
+            }
+            is VerifyResult.Error -> {
+                if (localBlocked) GateState.DeviceBlocked else GateState.Ready(nickname, canWrite = false)
+            }
         }
     }
 
