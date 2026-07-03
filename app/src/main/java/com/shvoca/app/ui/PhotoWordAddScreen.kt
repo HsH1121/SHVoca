@@ -69,11 +69,14 @@ import java.net.URL
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-private data class ParsedWord(val kanji: String, val furigana: String, val meaning: String)
+private data class ParsedWord(val kanji: String, val furigana: String, val meaning: String, val variant: String? = null)
 // 원본 사진 위에서 사용자가 손으로 칠한(드래그) 영역과 겹치는지 판정하는 단위 — 줄(Line) 단위로 자른다.
 // box는 원본 비트맵 픽셀 좌표계 기준. PhotoAreaSelectScreen이 다른 화면(MainActivity)에서
 // state로 들고 있어야 해서 private로 두지 않는다.
 data class OcrChunk(val text: String, val box: Rect)
+// 검토 화면에서 편집 중인 단어 한 건. variant(간체/번체)는 Gemini가 판단해서 채워주고,
+// 구분이 없거나 애매한 경우 null로 둔다 — MainActivity가 화면 간 상태로 들고 있어야 해서 private로 두지 않는다.
+data class DraftWord(val kanji: String, val furigana: String, val meaning: String, val variant: String? = null)
 private enum class Phase { Pick, Recognizing }
 
 private fun createImageUri(context: Context): Uri {
@@ -102,6 +105,63 @@ private fun Text.toChunks(): List<OcrChunk> =
         line.boundingBox?.let { OcrChunk(line.text, it) }
     }
 
+// 겹치는 정도 = 교집합 면적 / 더 작은 박스 면적. 완전히 같은 자리에 겹치든(=1.0에 가까움)
+// 한쪽 끝만 살짝 겹치든 상관없이, 더 작은 쪽 기준으로 얼마나 잡아먹혔는지를 본다.
+private fun overlapRatio(a: Rect, b: Rect): Float {
+    val intersection = Rect(a)
+    if (!intersection.intersect(b)) return 0f
+    val overlapArea = intersection.width().toFloat() * intersection.height()
+    val smallerArea = minOf(a.width() * a.height(), b.width() * b.height()).toFloat()
+    return if (smallerArea <= 0f) 0f else overlapArea / smallerArea
+}
+
+// "123"+"234" 처럼 겹치는 조각을 한 문자열로 합친다. 한쪽이 다른 쪽을 통째로 포함하면
+// 긴 쪽만 쓰고, 아니면 leading의 끝부분과 trailing의 앞부분이 겹치는 구간을 찾아 한 번만
+// 남긴다("123" + "234" -> "1234"). 겹치는 구간을 못 찾으면(오검출 등) 그냥 띄어서 이어붙인다.
+private fun stitchOverlapText(leading: String, trailing: String): String {
+    if (leading.isBlank()) return trailing
+    if (trailing.isBlank()) return leading
+    if (leading.contains(trailing)) return leading
+    if (trailing.contains(leading)) return trailing
+    for (len in minOf(leading.length, trailing.length) downTo 1) {
+        if (leading.regionMatches(leading.length - len, trailing, 0, len)) {
+            return leading + trailing.substring(len)
+        }
+    }
+    return "$leading $trailing"
+}
+
+// 겹치는 정도가 임계값 이상인 청크 쌍을 하나로 합친다. OCR이 한 줄을 여러 겹치는 조각으로
+// 쪼개서 내놓는 경우(예: "1234"가 "123"/"234" 두 줄로 갈라짐) 대비. 합친 결과가 또 다른
+// 청크와 겹칠 수 있어서(3개 이상 이어진 파편) 더 이상 합칠 게 없을 때까지 반복한다.
+private const val CHUNK_OVERLAP_MERGE_THRESHOLD = 0.3f
+
+private fun mergeOverlappingChunks(chunks: List<OcrChunk>): List<OcrChunk> {
+    var current = chunks
+    while (true) {
+        var pairToMerge: Pair<Int, Int>? = null
+        outer@ for (i in current.indices) {
+            for (j in i + 1 until current.size) {
+                if (overlapRatio(current[i].box, current[j].box) >= CHUNK_OVERLAP_MERGE_THRESHOLD) {
+                    pairToMerge = i to j
+                    break@outer
+                }
+            }
+        }
+        val (i, j) = pairToMerge ?: return current
+        val a = current[i]
+        val b = current[j]
+        // 왼쪽(또는 같은 왼쪽이면 위쪽)에 있는 쪽을 leading으로 삼아야 텍스트 스티칭 순서가 맞는다.
+        val (leading, trailing) = if (a.box.left < b.box.left || (a.box.left == b.box.left && a.box.top <= b.box.top))
+            a to b else b to a
+        val merged = OcrChunk(
+            text = stitchOverlapText(leading.text, trailing.text),
+            box = Rect(a.box).apply { union(b.box) }
+        )
+        current = current.filterIndexed { idx, _ -> idx != i && idx != j } + merged
+    }
+}
+
 private suspend fun runOcr(context: Context, uri: Uri, languageType: String): Pair<Bitmap, List<OcrChunk>> {
     val stream = context.contentResolver.openInputStream(uri)
     val bitmap = BitmapFactory.decodeStream(stream)
@@ -113,9 +173,9 @@ private suspend fun runOcr(context: Context, uri: Uri, languageType: String): Pa
     val mainResult = recognizeStructured(buildRecognizer(languageType), image)
     val koreanResult = recognizeStructured(TextRecognition.getClient(KoreanTextRecognizerOptions.Builder().build()), image)
 
-    // 두 인식기 결과를 화면상 위치(위->아래, 왼쪽->오른쪽) 순서로 합쳐서, 나중에 선택된
-    // 조각들을 이어붙였을 때 원문 순서와 자연스럽게 맞도록 한다.
-    val chunks = (mainResult.toChunks() + koreanResult.toChunks())
+    // 겹치는 파편을 먼저 합친 뒤, 화면상 위치(위->아래, 왼쪽->오른쪽) 순서로 정렬해서
+    // 나중에 선택된 조각들을 이어붙였을 때 원문 순서와 자연스럽게 맞도록 한다.
+    val chunks = mergeOverlappingChunks(mainResult.toChunks() + koreanResult.toChunks())
         .sortedWith(compareBy({ it.box.top }, { it.box.left }))
     return bitmap to chunks
 }
@@ -152,7 +212,8 @@ private suspend fun parseWithBackend(languageType: String, ocrText: String): Lis
                 ParsedWord(
                     kanji    = obj.optString("kanji"),
                     furigana = furigana,
-                    meaning  = obj.optString("meaning")
+                    meaning  = obj.optString("meaning"),
+                    variant  = obj.optString("variant").ifBlank { null }
                 )
             }.filter { it.kanji.isNotBlank() || it.meaning.isNotBlank() }
         } catch (e: Exception) {
@@ -280,7 +341,7 @@ fun PhotoAreaSelectScreen(
     bitmap: Bitmap,
     chunks: List<OcrChunk>,
     onBack: () -> Unit,
-    onParsed: (languageType: String, words: List<Triple<String, String, String>>) -> Unit
+    onParsed: (languageType: String, words: List<DraftWord>) -> Unit
 ) {
     BackHandler { onBack() }
 
@@ -298,7 +359,7 @@ fun PhotoAreaSelectScreen(
             try {
                 val words = parseWithBackend(languageType, ocrText)
                 if (words.isEmpty()) { errorMsg = "단어를 파싱하지 못했습니다."; isParsing = false; return@launch }
-                onParsed(languageType, words.map { Triple(it.kanji, it.furigana, it.meaning) })
+                onParsed(languageType, words.map { DraftWord(it.kanji, it.furigana, it.meaning, it.variant) })
             } catch (e: Exception) {
                 errorMsg = e.message ?: "오류가 발생했습니다."
                 isParsing = false
@@ -454,7 +515,7 @@ private fun AreaSelectBody(
 fun PhotoWordReviewScreen(
     language: String,
     languageType: String,
-    initialWords: List<Triple<String, String, String>>,
+    initialWords: List<DraftWord>,
     onBack: () -> Unit
 ) {
     BackHandler { onBack() }
@@ -506,7 +567,7 @@ fun PhotoWordReviewScreen(
                 modifier = Modifier.weight(1f)
             )
             IconButton(onClick = {
-                editWords = editWords + Triple("", "", "")
+                editWords = editWords + DraftWord("", "", "")
                 selected  = selected + true
             }) {
                 Icon(
@@ -549,7 +610,7 @@ fun PhotoWordReviewScreen(
             onClick = {
                 val toInsert = editWords.zip(selected)
                     .filter { (_, sel) -> sel }
-                    .map { (w, _) -> KanjiWord(language = language, kanji = w.first, furigana = w.second, meaning = w.third) }
+                    .map { (w, _) -> KanjiWord(language = language, kanji = w.kanji, furigana = w.furigana, meaning = w.meaning, variant = w.variant) }
                 scope.launch {
                     db.kanjiDao().insertAll(toInsert)
                     onBack()
@@ -566,26 +627,27 @@ fun PhotoWordReviewScreen(
 @Composable
 private fun ParsedWordCard(
     languageType: String,
-    word: Triple<String, String, String>,
+    word: DraftWord,
     selected: Boolean,
     label1: String,
     label2: String,
     onToggle: () -> Unit,
-    onChange: (Triple<String, String, String>) -> Unit,
+    onChange: (DraftWord) -> Unit,
     onDelete: () -> Unit
 ) {
     val isJapanese = languageType == "일본어"
+    val showVariant = languageType == "한자" || languageType == "중국어"
     var readings by remember {
         mutableStateOf(
             if (isJapanese)
-                word.second.split("|").map { it.trim() }.filter { it.isNotEmpty() }.ifEmpty { listOf("") }
-            else listOf(word.second)
+                word.furigana.split("|").map { it.trim() }.filter { it.isNotEmpty() }.ifEmpty { listOf("") }
+            else listOf(word.furigana)
         )
     }
 
     fun notifyReadings(newReadings: List<String>) {
         readings = newReadings
-        onChange(word.copy(second = newReadings.map { it.trim() }.filter { it.isNotEmpty() }.joinToString("|")))
+        onChange(word.copy(furigana = newReadings.map { it.trim() }.filter { it.isNotEmpty() }.joinToString("|")))
     }
 
     Row(
@@ -603,7 +665,7 @@ private fun ParsedWordCard(
         )
         Spacer(Modifier.width(8.dp))
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            WordField(label1, word.first) { onChange(word.copy(first = it)) }
+            WordField(label1, word.kanji) { onChange(word.copy(kanji = it)) }
             if (isJapanese) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(label2, color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold,
@@ -652,9 +714,35 @@ private fun ParsedWordCard(
                     }
                 }
             } else {
-                WordField(label2, word.second) { onChange(word.copy(second = it)) }
+                WordField(label2, word.furigana) { onChange(word.copy(furigana = it)) }
             }
-            WordField("뜻", word.third) { onChange(word.copy(third = it)) }
+            WordField("뜻", word.meaning) { onChange(word.copy(meaning = it)) }
+            if (showVariant) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("간/번체", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(end = 8.dp))
+                    listOf("간체", "번체").forEach { label ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .padding(end = 10.dp)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) { onChange(word.copy(variant = if (word.variant == label) null else label)) }
+                        ) {
+                            Checkbox(
+                                checked = word.variant == label,
+                                onCheckedChange = { checked ->
+                                    onChange(word.copy(variant = if (checked) label else null))
+                                },
+                                colors = CheckboxDefaults.colors(checkedColor = Gold, uncheckedColor = Muted)
+                            )
+                            Text(label, color = Ink, fontSize = 13.sp)
+                        }
+                    }
+                }
+            }
         }
         Spacer(Modifier.width(8.dp))
         Icon(

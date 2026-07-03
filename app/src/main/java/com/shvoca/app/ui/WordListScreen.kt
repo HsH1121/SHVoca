@@ -325,7 +325,7 @@ fun WordListScreen(
             initialKanji = target.kanji,
             initialFurigana = target.furigana,
             initialMeaning = target.meaning,
-            initialVariant = target.variant,
+            initialVariant = target.variant ?: "",
             title = "단어 수정",
             confirmLabel = "수정",
             onDismiss = { editTarget = null },

@@ -11,7 +11,7 @@ data class KanjiWord(
     val furigana: String,
     val meaning: String,
     val bookmarked: Boolean = false,
-    val variant: String = "",
+    val variant: String? = null,
     val memo: String = ""
 )
 

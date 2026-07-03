@@ -10,7 +10,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
-@Database(entities = [KanjiWord::class, VocabBook::class, UserProfile::class, LoginLog::class], version = 9)
+@Database(entities = [KanjiWord::class, VocabBook::class, UserProfile::class, LoginLog::class], version = 10)
 abstract class KanjiDatabase : RoomDatabase() {
     abstract fun kanjiDao(): KanjiDao
 
@@ -87,10 +87,38 @@ abstract class KanjiDatabase : RoomDatabase() {
             }
         }
 
+        // variant를 NOT NULL DEFAULT '' 에서 nullable로 바꾼다 — 사진 인식(Gemini)이 간체/번체
+        // 구분이 없는 한자/단어에 대해 값을 채우지 않고 비워둘 수 있게 하기 위함(빈 문자열은
+        // "값을 못 정함"과 "구분 자체가 없음"을 구별하지 못했음). SQLite는 컬럼 nullability를
+        // ALTER COLUMN으로 못 바꾸므로 테이블을 새로 만들어 옮긴다. 기존 빈 문자열(''）값도
+        // 전부 NULL로 정규화한다.
+        private val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("""
+                    CREATE TABLE kanji_words_new (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `language` TEXT NOT NULL,
+                        `kanji` TEXT NOT NULL,
+                        `furigana` TEXT NOT NULL,
+                        `meaning` TEXT NOT NULL,
+                        `bookmarked` INTEGER NOT NULL DEFAULT 0,
+                        `variant` TEXT,
+                        `memo` TEXT NOT NULL DEFAULT ''
+                    )
+                """)
+                db.execSQL("""
+                    INSERT INTO kanji_words_new (id, language, kanji, furigana, meaning, bookmarked, variant, memo)
+                    SELECT id, language, kanji, furigana, meaning, bookmarked, NULLIF(variant, ''), memo FROM kanji_words
+                """)
+                db.execSQL("DROP TABLE kanji_words")
+                db.execSQL("ALTER TABLE kanji_words_new RENAME TO kanji_words")
+            }
+        }
+
         fun getInstance(context: Context): KanjiDatabase =
             INSTANCE ?: synchronized(this) {
                 Room.databaseBuilder(context.applicationContext, KanjiDatabase::class.java, "kanji_db")
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
                     .addCallback(object : Callback() {
                         override fun onCreate(db: SupportSQLiteDatabase) {
                             super.onCreate(db)

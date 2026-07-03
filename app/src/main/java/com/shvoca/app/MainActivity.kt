@@ -11,6 +11,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.shvoca.app.ui.AppGate
+import com.shvoca.app.ui.DraftWord
 import com.shvoca.app.ui.KanjiCardScreen
 import com.shvoca.app.ui.LanguageSelectScreen
 import com.shvoca.app.ui.OcrChunk
@@ -38,7 +39,7 @@ class MainActivity : ComponentActivity() {
                         var cardShuffled   by remember { mutableStateOf(false) }
                         var cardWordIds    by remember { mutableStateOf<List<Int>?>(null) }
                         var photoLangType  by remember { mutableStateOf("") }
-                        var photoWords     by remember { mutableStateOf<List<Triple<String, String, String>>>(emptyList()) }
+                        var photoWords     by remember { mutableStateOf<List<DraftWord>>(emptyList()) }
                         var areaSelectLangType by remember { mutableStateOf("") }
                         var areaSelectBitmap   by remember { mutableStateOf<Bitmap?>(null) }
                         var areaSelectChunks   by remember { mutableStateOf<List<OcrChunk>>(emptyList()) }
