@@ -71,7 +71,20 @@ Firestore Database → `config` 컬렉션 → 문서 ID `app`:
 
 `blockedDevices`에서 그 문서를 삭제하면 즉시 해제된다.
 
-## 5. firestore.rules 배포
+## 5. 앱 실행 로그 확인 — loginLogs 컬렉션
+
+닉네임을 등록한 사용자가 앱을 켤 때마다(콜드 스타트) 문서가 하나씩 쌓인다.
+
+| 필드 | 설명 |
+|---|---|
+| `nickname` | 실행한 사용자의 닉네임 |
+| `deviceId` | 실행한 기기의 식별자 |
+| `loggedAt` | 실제로 앱을 켠 시각. 오프라인 상태에서 실행했다면 기기에 큐로 남아있다가 이후 온라인이 됐을 때 그때 한꺼번에 올라오므로, 문서가 서버에 쓰인 시각과 다를 수 있다 |
+
+클라이언트는 문서를 추가만 할 수 있고 조회는 막혀 있다(`allow read: if false`) — 확인은
+Firebase 콘솔에서만 한다.
+
+## 6. firestore.rules 배포
 
 이 폴더의 `firestore.rules` 파일을 고쳤다면, 로컬 파일만으로는 반영되지 않는다.
 Firebase 콘솔 → Firestore Database → **Rules** 탭 → 기존 내용을 전부 지우고

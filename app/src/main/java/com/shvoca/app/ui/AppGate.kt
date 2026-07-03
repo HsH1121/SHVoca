@@ -15,6 +15,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.shvoca.app.data.FirestoreUserRepository
 import com.shvoca.app.data.KanjiDatabase
+import com.shvoca.app.data.LoginLog
 import com.shvoca.app.data.RegisterResult
 import com.shvoca.app.data.RemoteUserRepository
 import com.shvoca.app.data.UserProfile
@@ -23,6 +24,28 @@ import com.shvoca.app.ui.theme.*
 import com.shvoca.app.util.getDeviceId
 import com.shvoca.app.util.rememberIsOnline
 import kotlinx.coroutines.launch
+
+// 프로세스가 살아있는 동안 딱 한 번만 "앱 켠 시각"을 기록하기 위한 표시.
+// 화면 회전 등으로 AppGate가 다시 컴포즈돼도 중복 기록되지 않도록 하고,
+// 프로세스가 실제로 죽었다 다시 뜰 때만(콜드 스타트) 자연히 초기화된다.
+private object AppOpenLogGuard {
+    @Volatile var logged = false
+}
+
+// 오프라인 큐에 쌓인 로그인 시각들을 서버에 한 번에 올리고, 성공한 경우에만 로컬에서 지운다.
+private suspend fun flushLoginLogs(
+    db: KanjiDatabase,
+    remoteRepo: RemoteUserRepository,
+    nickname: String,
+    deviceId: String
+) {
+    val dao = db.kanjiDao()
+    val pending = dao.getLoginLogs()
+    if (pending.isEmpty()) return
+    if (remoteRepo.logAppOpens(nickname, deviceId, pending.map { it.loggedAtMillis })) {
+        dao.deleteLoginLogs(pending.map { it.id })
+    }
+}
 
 private sealed class GateState {
     object Loading : GateState()
@@ -56,6 +79,12 @@ fun AppGate(
         val profile = db.kanjiDao().getUserProfileOnce()
         localNickname = profile?.nickname
         localBlocked = profile?.blocked ?: false
+        // 닉네임이 이미 등록된 상태에서 앱이 콜드 스타트될 때마다 켠 시각을 로컬 큐에 남긴다.
+        // 온라인이면 아래 검증 LaunchedEffect가 곧바로 이 큐를 비워 서버로 올린다.
+        if (profile?.nickname != null && !AppOpenLogGuard.logged) {
+            AppOpenLogGuard.logged = true
+            db.kanjiDao().insertLoginLog(LoginLog(loggedAtMillis = System.currentTimeMillis()))
+        }
         localLoaded = true
     }
 
@@ -71,6 +100,9 @@ fun AppGate(
             gate = if (online) GateState.NicknameEntry() else GateState.NoNicknameOffline
             return@LaunchedEffect
         }
+        // 온라인이 될 때마다(콜드 스타트 시점 포함, 이후 오프라인->온라인 전환 시에도) 큐를 비운다.
+        // 차단 검증과는 무관하게 동작해도 되는 부수 작업이라 결과를 기다리지 않고 흘려보낸다.
+        if (online) scope.launch { flushLoginLogs(db, remoteRepo, nickname, deviceId) }
         if (!online) {
             gate = if (localBlocked) GateState.DeviceBlocked else GateState.Ready(nickname, canWrite = false)
             return@LaunchedEffect

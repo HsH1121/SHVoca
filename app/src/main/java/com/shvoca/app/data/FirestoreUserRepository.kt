@@ -1,8 +1,10 @@
 package com.shvoca.app.data
 
+import com.google.firebase.Timestamp
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.tasks.await
+import java.util.Date
 
 // firebase/firestore.rules 문서 구조에 맞춘 실제 원격 저장소 구현체.
 // config/app { enabled, maxUsers, registeredCount }, nicknames/{nickname} { createdAt, deviceId }
@@ -12,6 +14,7 @@ class FirestoreUserRepository : RemoteUserRepository {
     private val configRef = db.collection("config").document("app")
     private fun nicknameRef(nickname: String) = db.collection("nicknames").document(nickname)
     private fun blockedDeviceRef(deviceId: String) = db.collection("blockedDevices").document(deviceId)
+    private val loginLogsCollection = db.collection("loginLogs")
 
     override suspend fun register(nickname: String, deviceId: String): RegisterResult = try {
         val outcome = db.runTransaction { tx ->
@@ -67,5 +70,25 @@ class FirestoreUserRepository : RemoteUserRepository {
         }
     } catch (e: Exception) {
         VerifyResult.Error(e.message ?: "확인에 실패했어요.")
+    }
+
+    // 여러 시각을 한 번의 배치로 올린다 — 일부만 성공하는 경우를 피해 호출부가
+    // "전부 성공했을 때만 로컬 큐 삭제"를 단순하게 판단할 수 있게 한다.
+    override suspend fun logAppOpens(nickname: String, deviceId: String, loggedAtMillis: List<Long>): Boolean {
+        if (loggedAtMillis.isEmpty()) return true
+        return try {
+            val batch = db.batch()
+            loggedAtMillis.forEach { millis ->
+                batch.set(loginLogsCollection.document(), mapOf(
+                    "nickname" to nickname,
+                    "deviceId" to deviceId,
+                    "loggedAt" to Timestamp(Date(millis))
+                ))
+            }
+            batch.commit().await()
+            true
+        } catch (e: Exception) {
+            false
+        }
     }
 }
