@@ -28,7 +28,8 @@ android {
         versionCode = 1
         versionName = "1.0"
 
-        buildConfigField("String", "GEMINI_API_KEY", "\"${localProperty("GEMINI_API_KEY") ?: ""}\"")
+        buildConfigField("String", "BACKEND_BASE_URL", "\"${localProperty("BACKEND_BASE_URL") ?: ""}\"")
+        buildConfigField("String", "BACKEND_APP_SECRET", "\"${localProperty("BACKEND_APP_SECRET") ?: ""}\"")
     }
 
     val releaseStoreFile = localProperty("RELEASE_STORE_FILE")
@@ -101,7 +102,6 @@ dependencies {
     implementation(libs.mlkit.text.recognition.japanese)
     implementation(libs.mlkit.text.recognition.chinese)
     implementation(libs.mlkit.text.recognition.korean)
-    implementation(libs.generativeai)
 
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.firestore.ktx)
