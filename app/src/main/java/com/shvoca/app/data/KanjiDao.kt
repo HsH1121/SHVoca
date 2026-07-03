@@ -94,4 +94,15 @@ abstract class KanjiDao {
 
     @Query("UPDATE user_profile SET blocked = :blocked WHERE id = 0")
     abstract suspend fun setBlocked(blocked: Boolean)
+
+    // ── 로그인 로그(오프라인 큐) ─────────────────────────────────────────────
+
+    @Insert
+    abstract suspend fun insertLoginLog(log: LoginLog)
+
+    @Query("SELECT * FROM login_logs ORDER BY loggedAtMillis ASC")
+    abstract suspend fun getLoginLogs(): List<LoginLog>
+
+    @Query("DELETE FROM login_logs WHERE id IN (:ids)")
+    abstract suspend fun deleteLoginLogs(ids: List<Long>)
 }

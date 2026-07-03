@@ -11,3 +11,4 @@ app/release
 .cxx
 local.properties
 /app/google-services.json
+/keystore/

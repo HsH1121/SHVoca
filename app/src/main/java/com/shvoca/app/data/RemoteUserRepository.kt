@@ -22,10 +22,15 @@ sealed class VerifyResult {
 interface RemoteUserRepository {
     suspend fun register(nickname: String, deviceId: String): RegisterResult
     suspend fun verify(nickname: String, deviceId: String): VerifyResult
+
+    // loggedAtMillis: 기기에서 앱을 켰던 실제 시각들(오프라인 큐에 쌓였던 것 포함).
+    // 전부 성공해야 true — 호출부는 true일 때만 로컬 큐에서 지운다.
+    suspend fun logAppOpens(nickname: String, deviceId: String, loggedAtMillis: List<Long>): Boolean
 }
 
 // TODO: Firebase Firestore 연동 완료 후 FirestoreUserRepository로 교체
 class StubRemoteUserRepository : RemoteUserRepository {
     override suspend fun register(nickname: String, deviceId: String): RegisterResult = RegisterResult.Success
     override suspend fun verify(nickname: String, deviceId: String): VerifyResult = VerifyResult.Valid
+    override suspend fun logAppOpens(nickname: String, deviceId: String, loggedAtMillis: List<Long>): Boolean = true
 }
