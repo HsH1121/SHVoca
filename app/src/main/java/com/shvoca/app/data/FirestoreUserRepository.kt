@@ -83,7 +83,9 @@ class FirestoreUserRepository : RemoteUserRepository {
             val batch = db.batch()
             val logsRef = loginLogsRef(nickname)
             loggedAtMillis.forEach { millis ->
-                batch.set(logsRef.document(), mapOf(
+                // 문서 ID를 무작위 대신 시각(밀리초)으로 줘서, 콘솔에서 별도 정렬 없이도
+                // 문서 ID(=기본 정렬 기준) 순서가 곧 로그인 시각 순서가 되게 한다.
+                batch.set(logsRef.document(millis.toString()), mapOf(
                     "deviceId" to deviceId,
                     "loggedAt" to Timestamp(Date(millis))
                 ))
