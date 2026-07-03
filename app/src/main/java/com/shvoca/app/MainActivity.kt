@@ -14,15 +14,14 @@ import com.shvoca.app.ui.AppGate
 import com.shvoca.app.ui.DraftWord
 import com.shvoca.app.ui.KanjiCardScreen
 import com.shvoca.app.ui.LanguageSelectScreen
-import com.shvoca.app.ui.OcrChunk
-import com.shvoca.app.ui.PhotoAreaSelectScreen
+import com.shvoca.app.ui.PhotoCropScreen
 import com.shvoca.app.ui.PhotoWordReviewScreen
 import com.shvoca.app.ui.TestScreen
 import com.shvoca.app.ui.WordListScreen
 import com.shvoca.app.ui.theme.SHVOCATheme
 import com.shvoca.app.ui.theme.Paper
 
-private enum class Screen { Language, WordList, Cards, Test, PhotoAreaSelect, PhotoReview }
+private enum class Screen { Language, WordList, Cards, Test, PhotoCrop, PhotoReview }
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -40,9 +39,8 @@ class MainActivity : ComponentActivity() {
                         var cardWordIds    by remember { mutableStateOf<List<Int>?>(null) }
                         var photoLangType  by remember { mutableStateOf("") }
                         var photoWords     by remember { mutableStateOf<List<DraftWord>>(emptyList()) }
-                        var areaSelectLangType by remember { mutableStateOf("") }
-                        var areaSelectBitmap   by remember { mutableStateOf<Bitmap?>(null) }
-                        var areaSelectChunks   by remember { mutableStateOf<List<OcrChunk>>(emptyList()) }
+                        var cropLangType by remember { mutableStateOf("") }
+                        var cropBitmap   by remember { mutableStateOf<Bitmap?>(null) }
 
                         when (screen) {
                             Screen.Language -> LanguageSelectScreen(
@@ -69,11 +67,10 @@ class MainActivity : ComponentActivity() {
                                     screen         = Screen.Cards
                                 },
                                 onTest = { screen = Screen.Test },
-                                onPhotoReadyForAreaSelect = { langType, bitmap, chunks ->
-                                    areaSelectLangType = langType
-                                    areaSelectBitmap   = bitmap
-                                    areaSelectChunks   = chunks
-                                    screen             = Screen.PhotoAreaSelect
+                                onPhotoReadyForCrop = { langType, bitmap ->
+                                    cropLangType = langType
+                                    cropBitmap   = bitmap
+                                    screen       = Screen.PhotoCrop
                                 },
                             )
                             Screen.Cards -> KanjiCardScreen(
@@ -87,11 +84,10 @@ class MainActivity : ComponentActivity() {
                                 language = language,
                                 onBack   = { screen = Screen.WordList }
                             )
-                            Screen.PhotoAreaSelect -> areaSelectBitmap?.let { bitmap ->
-                                PhotoAreaSelectScreen(
-                                    languageType = areaSelectLangType,
+                            Screen.PhotoCrop -> cropBitmap?.let { bitmap ->
+                                PhotoCropScreen(
+                                    languageType = cropLangType,
                                     bitmap       = bitmap,
-                                    chunks       = areaSelectChunks,
                                     onBack       = { screen = Screen.WordList },
                                     onParsed     = { langType, words ->
                                         photoLangType = langType

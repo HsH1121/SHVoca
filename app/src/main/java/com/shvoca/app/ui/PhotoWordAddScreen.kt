@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Rect
 import android.net.Uri
+import android.util.Base64
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -14,7 +15,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -36,6 +36,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -50,34 +51,25 @@ import com.shvoca.app.R
 import com.shvoca.app.data.KanjiDatabase
 import com.shvoca.app.data.KanjiWord
 import com.shvoca.app.ui.theme.*
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.text.Text
-import com.google.mlkit.vision.text.TextRecognition
-import com.google.mlkit.vision.text.TextRecognizer
-import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
-import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions
-import com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions
-import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
+
+// 사진 자체를 Gemini에 직접 보내 파싱하는 파이프라인. 온디바이스 OCR(ML Kit)을 거치지 않고,
+// 사용자가 자른 이미지를 그대로 백엔드로 올려서 Gemini가 이미지를 보고 바로 구조화된 단어
+// 목록을 뽑아준다. 이전 OCR 기반 파이프라인은 ui/legacyocr/LegacyOcrPhotoAddScreen.kt에
+// 보존되어 있다(현재는 어디에서도 연결하지 않음).
 
 private data class ParsedWord(val kanji: String, val furigana: String, val meaning: String, val variant: String? = null)
-// 원본 사진 위에서 사용자가 손으로 칠한(드래그) 영역과 겹치는지 판정하는 단위 — 줄(Line) 단위로 자른다.
-// box는 원본 비트맵 픽셀 좌표계 기준. PhotoAreaSelectScreen이 다른 화면(MainActivity)에서
-// state로 들고 있어야 해서 private로 두지 않는다.
-data class OcrChunk(val text: String, val box: Rect)
+
 // 검토 화면에서 편집 중인 단어 한 건. variant(간체/번체)는 Gemini가 판단해서 채워주고,
 // 구분이 없거나 애매한 경우 null로 둔다 — MainActivity가 화면 간 상태로 들고 있어야 해서 private로 두지 않는다.
 data class DraftWord(val kanji: String, val furigana: String, val meaning: String, val variant: String? = null)
-private enum class Phase { Pick, Recognizing }
 
 private fun createImageUri(context: Context): Uri {
     val dir = File(context.cacheDir, "images").also { it.mkdirs() }
@@ -85,117 +77,39 @@ private fun createImageUri(context: Context): Uri {
     return FileProvider.getUriForFile(context, "com.shvoca.app.fileprovider", file)
 }
 
-private fun buildRecognizer(languageType: String): TextRecognizer = when (languageType) {
-    "일본어" -> TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
-    "중국어", "한자" -> TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
-    else -> TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-}
-
-private suspend fun recognizeStructured(recognizer: TextRecognizer, image: InputImage): Text =
-    suspendCancellableCoroutine { cont ->
-        recognizer.process(image)
-            .addOnSuccessListener { cont.resume(it) }
-            .addOnFailureListener { cont.resumeWithException(it) }
-    }
-
-// 블록 -> 줄 단위로 쪼갠다. 단어 단위까지 내려가면 조각이 너무 잘게 쪼개져서 손가락으로
-// 정확히 짚기 어려우므로, 손으로 칠하는 UX에는 줄 단위가 적당하다.
-private fun Text.toChunks(): List<OcrChunk> =
-    textBlocks.flatMap { it.lines }.mapNotNull { line ->
-        line.boundingBox?.let { OcrChunk(line.text, it) }
-    }
-
-// 겹치는 정도 = 교집합 면적 / 더 작은 박스 면적. 완전히 같은 자리에 겹치든(=1.0에 가까움)
-// 한쪽 끝만 살짝 겹치든 상관없이, 더 작은 쪽 기준으로 얼마나 잡아먹혔는지를 본다.
-private fun overlapRatio(a: Rect, b: Rect): Float {
-    val intersection = Rect(a)
-    if (!intersection.intersect(b)) return 0f
-    val overlapArea = intersection.width().toFloat() * intersection.height()
-    val smallerArea = minOf(a.width() * a.height(), b.width() * b.height()).toFloat()
-    return if (smallerArea <= 0f) 0f else overlapArea / smallerArea
-}
-
-// "123"+"234" 처럼 겹치는 조각을 한 문자열로 합친다. 한쪽이 다른 쪽을 통째로 포함하면
-// 긴 쪽만 쓰고, 아니면 leading의 끝부분과 trailing의 앞부분이 겹치는 구간을 찾아 한 번만
-// 남긴다("123" + "234" -> "1234"). 겹치는 구간을 못 찾으면(오검출 등) 그냥 띄어서 이어붙인다.
-private fun stitchOverlapText(leading: String, trailing: String): String {
-    if (leading.isBlank()) return trailing
-    if (trailing.isBlank()) return leading
-    if (leading.contains(trailing)) return leading
-    if (trailing.contains(leading)) return trailing
-    for (len in minOf(leading.length, trailing.length) downTo 1) {
-        if (leading.regionMatches(leading.length - len, trailing, 0, len)) {
-            return leading + trailing.substring(len)
-        }
-    }
-    return "$leading $trailing"
-}
-
-// 겹치는 정도가 임계값 이상인 청크 쌍을 하나로 합친다. OCR이 한 줄을 여러 겹치는 조각으로
-// 쪼개서 내놓는 경우(예: "1234"가 "123"/"234" 두 줄로 갈라짐) 대비. 합친 결과가 또 다른
-// 청크와 겹칠 수 있어서(3개 이상 이어진 파편) 더 이상 합칠 게 없을 때까지 반복한다.
-private const val CHUNK_OVERLAP_MERGE_THRESHOLD = 0.3f
-
-private fun mergeOverlappingChunks(chunks: List<OcrChunk>): List<OcrChunk> {
-    var current = chunks
-    while (true) {
-        var pairToMerge: Pair<Int, Int>? = null
-        outer@ for (i in current.indices) {
-            for (j in i + 1 until current.size) {
-                if (overlapRatio(current[i].box, current[j].box) >= CHUNK_OVERLAP_MERGE_THRESHOLD) {
-                    pairToMerge = i to j
-                    break@outer
-                }
-            }
-        }
-        val (i, j) = pairToMerge ?: return current
-        val a = current[i]
-        val b = current[j]
-        // 왼쪽(또는 같은 왼쪽이면 위쪽)에 있는 쪽을 leading으로 삼아야 텍스트 스티칭 순서가 맞는다.
-        val (leading, trailing) = if (a.box.left < b.box.left || (a.box.left == b.box.left && a.box.top <= b.box.top))
-            a to b else b to a
-        val merged = OcrChunk(
-            text = stitchOverlapText(leading.text, trailing.text),
-            box = Rect(a.box).apply { union(b.box) }
-        )
-        current = current.filterIndexed { idx, _ -> idx != i && idx != j } + merged
-    }
-}
-
-private suspend fun runOcr(context: Context, uri: Uri, languageType: String): Pair<Bitmap, List<OcrChunk>> {
-    val stream = context.contentResolver.openInputStream(uri)
-    val bitmap = BitmapFactory.decodeStream(stream)
-    stream?.close()
-    val image = InputImage.fromBitmap(bitmap, 0)
-
-    // 대상 언어 인식기와 한글 인식기를 각각 돌려서 합친다 —
-    // ML Kit 인식기는 스크립트 하나만 처리하므로, 뜻으로 같이 적혀있는 한글은 별도로 인식해야 함.
-    val mainResult = recognizeStructured(buildRecognizer(languageType), image)
-    val koreanResult = recognizeStructured(TextRecognition.getClient(KoreanTextRecognizerOptions.Builder().build()), image)
-
-    // 겹치는 파편을 먼저 합친 뒤, 화면상 위치(위->아래, 왼쪽->오른쪽) 순서로 정렬해서
-    // 나중에 선택된 조각들을 이어붙였을 때 원문 순서와 자연스럽게 맞도록 한다.
-    val chunks = mergeOverlappingChunks(mainResult.toChunks() + koreanResult.toChunks())
-        .sortedWith(compareBy({ it.box.top }, { it.box.left }))
-    return bitmap to chunks
+// 업로드 용량/Gemini 이미지 토큰을 줄이기 위해 긴 변 기준으로 축소한다. 단어장 사진은
+// 어차피 작은 글자를 읽는 용도라 이 정도 해상도면 충분하다.
+private fun downscaleForUpload(bitmap: Bitmap, maxDimension: Int = 1600): Bitmap {
+    val longSide = maxOf(bitmap.width, bitmap.height)
+    if (longSide <= maxDimension) return bitmap
+    val scale = maxDimension.toFloat() / longSide
+    val w = (bitmap.width * scale).toInt().coerceAtLeast(1)
+    val h = (bitmap.height * scale).toInt().coerceAtLeast(1)
+    return Bitmap.createScaledBitmap(bitmap, w, h, true)
 }
 
 // 프롬프트 구성과 Gemini 호출은 백엔드(HF Space)로 옮겼다 — 클라이언트에 API 키를 두지 않기 위함.
-private suspend fun parseWithBackend(languageType: String, ocrText: String): List<ParsedWord> =
+// 텍스트 대신 이미지를 base64로 실어 보낸다.
+private suspend fun parseImageWithBackend(languageType: String, bitmap: Bitmap): List<ParsedWord> =
     withContext(Dispatchers.IO) {
-        val url = URL("${BuildConfig.BACKEND_BASE_URL}/api/v1/parse-words")
+        val url = URL("${BuildConfig.BACKEND_BASE_URL}/api/v1/parse-words-image")
         val connection = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
             connectTimeout = 30_000
-            readTimeout = 30_000
+            readTimeout = 60_000
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
             setRequestProperty("X-App-Secret", BuildConfig.BACKEND_APP_SECRET)
         }
         try {
+            val jpegBytes = ByteArrayOutputStream().use { stream ->
+                downscaleForUpload(bitmap).compress(Bitmap.CompressFormat.JPEG, 85, stream)
+                stream.toByteArray()
+            }
             val body = JSONObject().apply {
                 put("languageType", languageType)
-                put("ocrText", ocrText)
+                put("imageBase64", Base64.encodeToString(jpegBytes, Base64.NO_WRAP))
+                put("mimeType", "image/jpeg")
             }
             connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
 
@@ -223,13 +137,13 @@ private suspend fun parseWithBackend(languageType: String, ocrText: String): Lis
         }
     }
 
-// 사진 선택/OCR을 담은 콘텐츠 — BottomSheet에서 사용. OCR이 끝나면 onReadyForAreaSelect로
-// 비트맵/인식 결과를 넘기고, 영역 선택은 별도의 전체화면(PhotoAreaSelectScreen)에서 진행한다
-// (바텀시트 안에서는 손가락으로 정밀하게 칠하기 어렵기 때문).
+// 사진 선택을 담은 콘텐츠 — BottomSheet에서 사용. 사진을 고르면(OCR 없이) 바로 onReadyForCrop으로
+// 넘기고, 자르기는 별도의 전체화면(PhotoCropScreen)에서 진행한다(바텀시트 안에서는 손가락으로
+// 정밀하게 자르기 어렵기 때문).
 @Composable
 fun PhotoWordAddContent(
     language: String,
-    onReadyForAreaSelect: (languageType: String, bitmap: Bitmap, chunks: List<OcrChunk>) -> Unit
+    onReadyForCrop: (languageType: String, bitmap: Bitmap) -> Unit
 ) {
     val context = LocalContext.current
     val scope   = rememberCoroutineScope()
@@ -237,21 +151,22 @@ fun PhotoWordAddContent(
     val book    by db.kanjiDao().getBookByName(language).collectAsState(initial = null)
     val langType = book?.languageType ?: "영어"
 
-    var phase       by remember { mutableStateOf<Phase>(Phase.Pick) }
-    var cameraUri   by remember { mutableStateOf<Uri?>(null) }
-    var errorMsg    by remember { mutableStateOf<String?>(null) }
+    var isLoading by remember { mutableStateOf(false) }
+    var cameraUri by remember { mutableStateOf<Uri?>(null) }
+    var errorMsg  by remember { mutableStateOf<String?>(null) }
 
     fun processUri(uri: Uri) {
-        phase = Phase.Recognizing
+        isLoading = true
         scope.launch {
-            try {
-                val (bitmap, chunks) = runOcr(context, uri, langType)
-                if (chunks.isEmpty()) { errorMsg = "텍스트를 인식하지 못했습니다."; phase = Phase.Pick; return@launch }
-                onReadyForAreaSelect(langType, bitmap, chunks)
-            } catch (e: Exception) {
-                errorMsg = e.message ?: "오류가 발생했습니다."
-                phase = Phase.Pick
+            val bitmap = withContext(Dispatchers.IO) {
+                context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
             }
+            if (bitmap == null) {
+                errorMsg = "사진을 불러오지 못했습니다."
+                isLoading = false
+                return@launch
+            }
+            onReadyForCrop(langType, bitmap)
         }
     }
 
@@ -269,13 +184,14 @@ fun PhotoWordAddContent(
         }
     }
 
-    when (phase) {
-        Phase.Pick        -> PickPhase(
+    if (isLoading) {
+        LoadingPhase("사진 불러오는 중...")
+    } else {
+        PickPhase(
             errorMsg  = errorMsg,
             onGallery = { errorMsg = null; galleryLauncher.launch("image/*") },
             onCamera  = { errorMsg = null; cameraPermission.launch(Manifest.permission.CAMERA) }
         )
-        Phase.Recognizing -> LoadingPhase("텍스트 인식 중...")
     }
 }
 
@@ -331,33 +247,71 @@ private fun LoadingPhase(message: String = "단어 인식 중...") {
     }
 }
 
-// 원본 사진을 보여주고, 그 위를 손가락으로 칠한(드래그) 영역과 겹치는 인식 줄만 골라
-// Gemini로 보낼 수 있게 하는 전체화면 페이지. PhotoWordReviewScreen과 동일하게 바텀시트가
-// 아니라 완전히 독립된 화면으로 떠서, 손가락으로 정밀하게 칠할 수 있을 만큼 사진을 넓게 보여준다.
-// 파싱까지 이 화면에서 끝내고, 끝나면 onParsed로 결과를 넘긴다.
+private enum class CropDragMode { NONE, MOVE, TL, TR, BL, BR }
+private const val MIN_CROP_SIZE_PX = 40
+
+// 드래그 한 번(dx, dy, 비트맵 픽셀 단위)을 모드에 맞게 cropRect에 반영한다. 코너를 끌면 그
+// 코너만, 안쪽을 끌면 전체를 이동시키고, 항상 최소 크기·이미지 경계 안으로 clamp한다.
+private fun applyCropDrag(rect: Rect, mode: CropDragMode, dx: Float, dy: Float, maxW: Int, maxH: Int): Rect =
+    when (mode) {
+        CropDragMode.MOVE -> {
+            val w = rect.width(); val h = rect.height()
+            val newLeft = (rect.left + dx).toInt().coerceIn(0, maxOf(0, maxW - w))
+            val newTop = (rect.top + dy).toInt().coerceIn(0, maxOf(0, maxH - h))
+            Rect(newLeft, newTop, newLeft + w, newTop + h)
+        }
+        CropDragMode.TL -> Rect(
+            (rect.left + dx).toInt().coerceIn(0, maxOf(0, rect.right - MIN_CROP_SIZE_PX)),
+            (rect.top + dy).toInt().coerceIn(0, maxOf(0, rect.bottom - MIN_CROP_SIZE_PX)),
+            rect.right, rect.bottom
+        )
+        CropDragMode.TR -> Rect(
+            rect.left,
+            (rect.top + dy).toInt().coerceIn(0, maxOf(0, rect.bottom - MIN_CROP_SIZE_PX)),
+            (rect.right + dx).toInt().coerceIn(minOf(maxW, rect.left + MIN_CROP_SIZE_PX), maxW),
+            rect.bottom
+        )
+        CropDragMode.BL -> Rect(
+            (rect.left + dx).toInt().coerceIn(0, maxOf(0, rect.right - MIN_CROP_SIZE_PX)),
+            rect.top,
+            rect.right,
+            (rect.bottom + dy).toInt().coerceIn(minOf(maxH, rect.top + MIN_CROP_SIZE_PX), maxH)
+        )
+        CropDragMode.BR -> Rect(
+            rect.left,
+            rect.top,
+            (rect.right + dx).toInt().coerceIn(minOf(maxW, rect.left + MIN_CROP_SIZE_PX), maxW),
+            (rect.bottom + dy).toInt().coerceIn(minOf(maxH, rect.top + MIN_CROP_SIZE_PX), maxH)
+        )
+        CropDragMode.NONE -> rect
+    }
+
+// 원본 사진을 보여주고, 사용자가 자른 사각형 영역만 잘라서 Gemini(이미지 입력)로 보낼 수
+// 있게 하는 전체화면 페이지. 기존 OCR 파이프라인의 PhotoAreaSelectScreen과 같은 자리에서,
+// 줄 단위로 칠하는 대신 자유 사각형으로 자르는 형태로 동작한다. 파싱까지 이 화면에서 끝내고,
+// 끝나면 onParsed로 결과를 넘긴다.
 @Composable
-fun PhotoAreaSelectScreen(
+fun PhotoCropScreen(
     languageType: String,
     bitmap: Bitmap,
-    chunks: List<OcrChunk>,
     onBack: () -> Unit,
     onParsed: (languageType: String, words: List<DraftWord>) -> Unit
 ) {
     BackHandler { onBack() }
 
     val scope = rememberCoroutineScope()
-    var selected  by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var isParsing by remember { mutableStateOf(false) }
     var errorMsg  by remember { mutableStateOf<String?>(null) }
 
-    fun confirmSelection() {
-        val ocrText = chunks.filterIndexed { i, _ -> i in selected }.joinToString("\n") { it.text }
-        if (ocrText.isBlank()) return
+    fun confirmCrop(cropRect: Rect) {
         isParsing = true
         errorMsg = null
         scope.launch {
             try {
-                val words = parseWithBackend(languageType, ocrText)
+                val cropped = withContext(Dispatchers.Default) {
+                    Bitmap.createBitmap(bitmap, cropRect.left, cropRect.top, cropRect.width(), cropRect.height())
+                }
+                val words = parseImageWithBackend(languageType, cropped)
                 if (words.isEmpty()) { errorMsg = "단어를 파싱하지 못했습니다."; isParsing = false; return@launch }
                 onParsed(languageType, words.map { DraftWord(it.kanji, it.furigana, it.meaning, it.variant) })
             } catch (e: Exception) {
@@ -387,7 +341,7 @@ fun PhotoAreaSelectScreen(
                 )
             }
             Text(
-                "영역 선택",
+                "영역 자르기",
                 color = Ink,
                 fontSize = 28.sp,
                 fontWeight = FontWeight.ExtraBold,
@@ -400,34 +354,27 @@ fun PhotoAreaSelectScreen(
                 LoadingPhase("단어 인식 중...")
             }
         } else {
-            AreaSelectBody(
-                bitmap    = bitmap,
-                chunks    = chunks,
-                selected  = selected,
-                errorMsg  = errorMsg,
-                onAddToSelection = { indices -> selected = selected + indices },
-                onSelectAll = { selected = chunks.indices.toSet() },
-                onConfirm   = { confirmSelection() },
+            CropBody(
+                bitmap = bitmap,
+                errorMsg = errorMsg,
+                onConfirm = { rect -> confirmCrop(rect) },
                 modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 20.dp)
             )
         }
     }
 }
 
-// 사진은 ContentScale.Fit과 동일하게 가로/세로 비율을 유지한 채 축소해서 그리고,
-// 칠한 좌표를 다시 원본 비트맵 좌표로 환산해 박스 히트테스트를 한다.
+// 사진은 ContentScale.Fit과 동일하게 가로/세로 비율을 유지한 채 축소해서 그리고, 자르기
+// 사각형은 원본 비트맵 좌표계로 들고 있다가 화면 좌표로 환산해서 그린다.
 @Composable
-private fun AreaSelectBody(
+private fun CropBody(
     bitmap: Bitmap,
-    chunks: List<OcrChunk>,
-    selected: Set<Int>,
     errorMsg: String?,
-    onAddToSelection: (Set<Int>) -> Unit,
-    onSelectAll: () -> Unit,
-    onConfirm: () -> Unit,
+    onConfirm: (Rect) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
+    var cropRect by remember(bitmap) { mutableStateOf(Rect(0, 0, bitmap.width, bitmap.height)) }
 
     Column(modifier = modifier) {
         Row(
@@ -436,12 +383,12 @@ private fun AreaSelectBody(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                "인식할 부분을 칠하세요.",
+                "학습할 부분만 남기고 잘라내세요.",
                 color = Muted, fontSize = 12.sp,
                 modifier = Modifier.weight(1f)
             )
-            TextButton(onClick = onSelectAll) {
-                Text("전체 선택", color = Gold, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            TextButton(onClick = { cropRect = Rect(0, 0, bitmap.width, bitmap.height) }) {
+                Text("전체로 초기화", color = Gold, fontWeight = FontWeight.Bold, fontSize = 13.sp)
             }
         }
         Spacer(Modifier.height(12.dp))
@@ -456,11 +403,27 @@ private fun AreaSelectBody(
             val scale = minOf(maxWidthPx / bitmap.width, maxHeightPx / bitmap.height)
             val offsetX = (maxWidthPx - bitmap.width * scale) / 2f
             val offsetY = (maxHeightPx - bitmap.height * scale) / 2f
+            val handleRadiusPx = with(density) { 20.dp.toPx() }
 
-            fun hitTest(screenX: Float, screenY: Float): Int? {
-                val bx = (screenX - offsetX) / scale
-                val by = (screenY - offsetY) / scale
-                return chunks.indexOfFirst { it.box.contains(bx.toInt(), by.toInt()) }.takeIf { it >= 0 }
+            fun toScreen(x: Int, y: Int) = Offset(offsetX + x * scale, offsetY + y * scale)
+
+            fun modeAt(point: Offset): CropDragMode {
+                val tl = toScreen(cropRect.left, cropRect.top)
+                val tr = toScreen(cropRect.right, cropRect.top)
+                val bl = toScreen(cropRect.left, cropRect.bottom)
+                val br = toScreen(cropRect.right, cropRect.bottom)
+                fun near(a: Offset, b: Offset): Boolean {
+                    val dx = a.x - b.x; val dy = a.y - b.y
+                    return dx * dx + dy * dy <= handleRadiusPx * handleRadiusPx
+                }
+                return when {
+                    near(point, tl) -> CropDragMode.TL
+                    near(point, tr) -> CropDragMode.TR
+                    near(point, bl) -> CropDragMode.BL
+                    near(point, br) -> CropDragMode.BR
+                    point.x in tl.x..br.x && point.y in tl.y..br.y -> CropDragMode.MOVE
+                    else -> CropDragMode.NONE
+                }
             }
 
             Image(
@@ -468,30 +431,37 @@ private fun AreaSelectBody(
                 contentDescription = null,
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(chunks) {
-                        detectTapGestures { offset ->
-                            hitTest(offset.x, offset.y)?.let { onAddToSelection(setOf(it)) }
-                        }
-                    }
-                    .pointerInput(chunks) {
-                        detectDragGestures { change, _ ->
-                            hitTest(change.position.x, change.position.y)?.let { onAddToSelection(setOf(it)) }
+                    .pointerInput(bitmap) {
+                        var mode = CropDragMode.NONE
+                        detectDragGestures(
+                            onDragStart = { start -> mode = modeAt(start) },
+                            onDragEnd = { mode = CropDragMode.NONE }
+                        ) { change, dragAmount ->
+                            if (mode == CropDragMode.NONE) return@detectDragGestures
+                            change.consume()
+                            val dxBmp = dragAmount.x / scale
+                            val dyBmp = dragAmount.y / scale
+                            cropRect = applyCropDrag(cropRect, mode, dxBmp, dyBmp, bitmap.width, bitmap.height)
                         }
                     }
             )
             Canvas(modifier = Modifier.fillMaxSize()) {
-                chunks.forEachIndexed { i, chunk ->
-                    val topLeft = Offset(offsetX + chunk.box.left * scale, offsetY + chunk.box.top * scale)
-                    val size = Size(chunk.box.width() * scale, chunk.box.height() * scale)
-                    if (i in selected) {
-                        // 실제로 선택된 부분 — 반투명 노랑.
-                        drawRect(color = Gold.copy(alpha = 0.45f), topLeft = topLeft, size = size)
-                    } else {
-                        // 텍스트로 인식은 됐지만 아직 선택 안 된 부분 — 반투명 하양으로
-                        // 어디를 칠할 수 있는지 미리 보여준다.
-                        drawRect(color = Color.White.copy(alpha = 0.3f), topLeft = topLeft, size = size)
-                    }
-                }
+                val cropTopLeft = toScreen(cropRect.left, cropRect.top)
+                val cropBottomRight = toScreen(cropRect.right, cropRect.bottom)
+                val dim = Color.Black.copy(alpha = 0.5f)
+                // 자를 영역 바깥을 어둡게 — 위/아래/좌/우 네 조각으로 나눠 그린다.
+                drawRect(color = dim, topLeft = Offset(0f, 0f), size = Size(size.width, cropTopLeft.y))
+                drawRect(color = dim, topLeft = Offset(0f, cropBottomRight.y), size = Size(size.width, size.height - cropBottomRight.y))
+                drawRect(color = dim, topLeft = Offset(0f, cropTopLeft.y), size = Size(cropTopLeft.x, cropBottomRight.y - cropTopLeft.y))
+                drawRect(color = dim, topLeft = Offset(cropBottomRight.x, cropTopLeft.y), size = Size(size.width - cropBottomRight.x, cropBottomRight.y - cropTopLeft.y))
+                drawRect(
+                    color = Gold,
+                    topLeft = cropTopLeft,
+                    size = Size(cropBottomRight.x - cropTopLeft.x, cropBottomRight.y - cropTopLeft.y),
+                    style = Stroke(width = 2.dp.toPx())
+                )
+                listOf(cropTopLeft, Offset(cropBottomRight.x, cropTopLeft.y), Offset(cropTopLeft.x, cropBottomRight.y), cropBottomRight)
+                    .forEach { corner -> drawCircle(color = Gold, radius = 6.dp.toPx(), center = corner) }
             }
         }
         if (errorMsg != null) {
@@ -500,12 +470,12 @@ private fun AreaSelectBody(
         }
         Spacer(Modifier.height(16.dp))
         Button(
-            onClick = onConfirm,
-            enabled = selected.isNotEmpty(),
+            onClick = { onConfirm(cropRect) },
+            enabled = cropRect.width() > 0 && cropRect.height() > 0,
             shape = RoundedCornerShape(12.dp),
             colors = ButtonDefaults.buttonColors(containerColor = Ink, contentColor = Paper),
             modifier = Modifier.fillMaxWidth().height(52.dp)
-        ) { Text("칠한 부분으로 계속하기", fontWeight = FontWeight.Bold) }
+        ) { Text("이 부분으로 계속하기", fontWeight = FontWeight.Bold) }
     }
 }
 

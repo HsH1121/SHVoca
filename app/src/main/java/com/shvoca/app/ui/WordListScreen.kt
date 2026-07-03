@@ -53,7 +53,7 @@ fun WordListScreen(
     onWordSelected: (startIndex: Int, wordIds: List<Int>?) -> Unit,
     onShuffle: (wordIds: List<Int>?) -> Unit,
     onTest: () -> Unit,
-    onPhotoReadyForAreaSelect: (languageType: String, bitmap: Bitmap, chunks: List<OcrChunk>) -> Unit,
+    onPhotoReadyForCrop: (languageType: String, bitmap: Bitmap) -> Unit,
 ) {
     BackHandler { onBack() }
 
@@ -383,9 +383,9 @@ fun WordListScreen(
                 Spacer(Modifier.height(24.dp))
                 PhotoWordAddContent(
                     language = language,
-                    onReadyForAreaSelect = { langType, bitmap, chunks ->
+                    onReadyForCrop = { langType, bitmap ->
                         showPhotoSheet = false
-                        onPhotoReadyForAreaSelect(langType, bitmap, chunks)
+                        onPhotoReadyForCrop(langType, bitmap)
                     }
                 )
             }
