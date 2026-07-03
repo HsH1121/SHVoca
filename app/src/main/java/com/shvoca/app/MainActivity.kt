@@ -1,5 +1,6 @@
 package com.shvoca.app
 
+import android.graphics.Bitmap
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -12,13 +13,15 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.shvoca.app.ui.AppGate
 import com.shvoca.app.ui.KanjiCardScreen
 import com.shvoca.app.ui.LanguageSelectScreen
+import com.shvoca.app.ui.OcrChunk
+import com.shvoca.app.ui.PhotoAreaSelectScreen
 import com.shvoca.app.ui.PhotoWordReviewScreen
 import com.shvoca.app.ui.TestScreen
 import com.shvoca.app.ui.WordListScreen
 import com.shvoca.app.ui.theme.SHVOCATheme
 import com.shvoca.app.ui.theme.Paper
 
-private enum class Screen { Language, WordList, Cards, Test, PhotoReview }
+private enum class Screen { Language, WordList, Cards, Test, PhotoAreaSelect, PhotoReview }
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -36,6 +39,9 @@ class MainActivity : ComponentActivity() {
                         var cardWordIds    by remember { mutableStateOf<List<Int>?>(null) }
                         var photoLangType  by remember { mutableStateOf("") }
                         var photoWords     by remember { mutableStateOf<List<Triple<String, String, String>>>(emptyList()) }
+                        var areaSelectLangType by remember { mutableStateOf("") }
+                        var areaSelectBitmap   by remember { mutableStateOf<Bitmap?>(null) }
+                        var areaSelectChunks   by remember { mutableStateOf<List<OcrChunk>>(emptyList()) }
 
                         when (screen) {
                             Screen.Language -> LanguageSelectScreen(
@@ -62,10 +68,11 @@ class MainActivity : ComponentActivity() {
                                     screen         = Screen.Cards
                                 },
                                 onTest = { screen = Screen.Test },
-                                onPhotoParsed = { langType, words ->
-                                    photoLangType = langType
-                                    photoWords    = words
-                                    screen        = Screen.PhotoReview
+                                onPhotoReadyForAreaSelect = { langType, bitmap, chunks ->
+                                    areaSelectLangType = langType
+                                    areaSelectBitmap   = bitmap
+                                    areaSelectChunks   = chunks
+                                    screen             = Screen.PhotoAreaSelect
                                 },
                             )
                             Screen.Cards -> KanjiCardScreen(
@@ -79,6 +86,19 @@ class MainActivity : ComponentActivity() {
                                 language = language,
                                 onBack   = { screen = Screen.WordList }
                             )
+                            Screen.PhotoAreaSelect -> areaSelectBitmap?.let { bitmap ->
+                                PhotoAreaSelectScreen(
+                                    languageType = areaSelectLangType,
+                                    bitmap       = bitmap,
+                                    chunks       = areaSelectChunks,
+                                    onBack       = { screen = Screen.WordList },
+                                    onParsed     = { langType, words ->
+                                        photoLangType = langType
+                                        photoWords    = words
+                                        screen        = Screen.PhotoReview
+                                    }
+                                )
+                            }
                             Screen.PhotoReview -> PhotoWordReviewScreen(
                                 language     = language,
                                 languageType = photoLangType,
