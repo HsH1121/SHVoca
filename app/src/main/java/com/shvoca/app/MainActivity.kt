@@ -1,5 +1,6 @@
 package com.shvoca.app
 
+import android.graphics.Bitmap
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -10,15 +11,17 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.shvoca.app.ui.AppGate
+import com.shvoca.app.ui.DraftWord
 import com.shvoca.app.ui.KanjiCardScreen
 import com.shvoca.app.ui.LanguageSelectScreen
+import com.shvoca.app.ui.PhotoCropScreen
 import com.shvoca.app.ui.PhotoWordReviewScreen
 import com.shvoca.app.ui.TestScreen
 import com.shvoca.app.ui.WordListScreen
 import com.shvoca.app.ui.theme.SHVOCATheme
 import com.shvoca.app.ui.theme.Paper
 
-private enum class Screen { Language, WordList, Cards, Test, PhotoReview }
+private enum class Screen { Language, WordList, Cards, Test, PhotoCrop, PhotoReview }
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -35,7 +38,9 @@ class MainActivity : ComponentActivity() {
                         var cardShuffled   by remember { mutableStateOf(false) }
                         var cardWordIds    by remember { mutableStateOf<List<Int>?>(null) }
                         var photoLangType  by remember { mutableStateOf("") }
-                        var photoWords     by remember { mutableStateOf<List<Triple<String, String, String>>>(emptyList()) }
+                        var photoWords     by remember { mutableStateOf<List<DraftWord>>(emptyList()) }
+                        var cropLangType by remember { mutableStateOf("") }
+                        var cropBitmap   by remember { mutableStateOf<Bitmap?>(null) }
 
                         when (screen) {
                             Screen.Language -> LanguageSelectScreen(
@@ -62,10 +67,10 @@ class MainActivity : ComponentActivity() {
                                     screen         = Screen.Cards
                                 },
                                 onTest = { screen = Screen.Test },
-                                onPhotoParsed = { langType, words ->
-                                    photoLangType = langType
-                                    photoWords    = words
-                                    screen        = Screen.PhotoReview
+                                onPhotoReadyForCrop = { langType, bitmap ->
+                                    cropLangType = langType
+                                    cropBitmap   = bitmap
+                                    screen       = Screen.PhotoCrop
                                 },
                             )
                             Screen.Cards -> KanjiCardScreen(
@@ -79,6 +84,18 @@ class MainActivity : ComponentActivity() {
                                 language = language,
                                 onBack   = { screen = Screen.WordList }
                             )
+                            Screen.PhotoCrop -> cropBitmap?.let { bitmap ->
+                                PhotoCropScreen(
+                                    languageType = cropLangType,
+                                    bitmap       = bitmap,
+                                    onBack       = { screen = Screen.WordList },
+                                    onParsed     = { langType, words ->
+                                        photoLangType = langType
+                                        photoWords    = words
+                                        screen        = Screen.PhotoReview
+                                    }
+                                )
+                            }
                             Screen.PhotoReview -> PhotoWordReviewScreen(
                                 language     = language,
                                 languageType = photoLangType,

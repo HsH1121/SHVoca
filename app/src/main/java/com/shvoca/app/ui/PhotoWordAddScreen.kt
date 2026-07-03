@@ -2,13 +2,22 @@ package com.shvoca.app.ui
 
 import android.Manifest
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Rect
 import android.net.Uri
+import android.util.Base64
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector4D
+import androidx.compose.animation.core.TwoWayConverter
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -26,10 +35,20 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect as ComposeRect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
@@ -38,26 +57,28 @@ import com.shvoca.app.R
 import com.shvoca.app.data.KanjiDatabase
 import com.shvoca.app.data.KanjiWord
 import com.shvoca.app.ui.theme.*
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.text.TextRecognition
-import com.google.mlkit.vision.text.TextRecognizer
-import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
-import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions
-import com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions
-import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
+import kotlin.math.roundToInt
 
-private data class ParsedWord(val kanji: String, val furigana: String, val meaning: String)
-private enum class Phase { Pick, Loading }
+// 사진 자체를 Gemini에 직접 보내 파싱하는 파이프라인. 온디바이스 OCR(ML Kit)을 거치지 않고,
+// 사용자가 자른 이미지를 그대로 백엔드로 올려서 Gemini가 이미지를 보고 바로 구조화된 단어
+// 목록을 뽑아준다. 이전 OCR 기반 파이프라인은 ui/legacyocr/LegacyOcrPhotoAddScreen.kt에
+// 보존되어 있다(현재는 어디에서도 연결하지 않음).
+
+private data class ParsedWord(val kanji: String, val furigana: String, val meaning: String, val variant: String? = null)
+
+// 검토 화면에서 편집 중인 단어 한 건. variant(간체/번체)는 Gemini가 판단해서 채워주고,
+// 구분이 없거나 애매한 경우 null로 둔다 — MainActivity가 화면 간 상태로 들고 있어야 해서 private로 두지 않는다.
+data class DraftWord(val kanji: String, val furigana: String, val meaning: String, val variant: String? = null)
 
 private fun createImageUri(context: Context): Uri {
     val dir = File(context.cacheDir, "images").also { it.mkdirs() }
@@ -65,48 +86,39 @@ private fun createImageUri(context: Context): Uri {
     return FileProvider.getUriForFile(context, "com.shvoca.app.fileprovider", file)
 }
 
-private fun buildRecognizer(languageType: String): TextRecognizer = when (languageType) {
-    "일본어" -> TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
-    "중국어", "한자" -> TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
-    else -> TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-}
-
-private suspend fun recognizeText(recognizer: TextRecognizer, image: InputImage): String =
-    suspendCancellableCoroutine { cont ->
-        recognizer.process(image)
-            .addOnSuccessListener { cont.resume(it.text) }
-            .addOnFailureListener { cont.resumeWithException(it) }
-    }
-
-private suspend fun runOcr(context: Context, uri: Uri, languageType: String): String {
-    val stream = context.contentResolver.openInputStream(uri)
-    val bitmap = BitmapFactory.decodeStream(stream)
-    stream?.close()
-    val image = InputImage.fromBitmap(bitmap, 0)
-
-    // 대상 언어 인식기와 한글 인식기를 각각 돌려서 합친다 —
-    // ML Kit 인식기는 스크립트 하나만 처리하므로, 뜻으로 같이 적혀있는 한글은 별도로 인식해야 함.
-    val mainText = recognizeText(buildRecognizer(languageType), image)
-    val koreanText = recognizeText(TextRecognition.getClient(KoreanTextRecognizerOptions.Builder().build()), image)
-    return listOf(mainText, koreanText).filter { it.isNotBlank() }.joinToString("\n")
+// 업로드 용량/Gemini 이미지 토큰을 줄이기 위해 긴 변 기준으로 축소한다. 단어장 사진은
+// 어차피 작은 글자를 읽는 용도라 이 정도 해상도면 충분하다.
+private fun downscaleForUpload(bitmap: Bitmap, maxDimension: Int = 1600): Bitmap {
+    val longSide = maxOf(bitmap.width, bitmap.height)
+    if (longSide <= maxDimension) return bitmap
+    val scale = maxDimension.toFloat() / longSide
+    val w = (bitmap.width * scale).toInt().coerceAtLeast(1)
+    val h = (bitmap.height * scale).toInt().coerceAtLeast(1)
+    return Bitmap.createScaledBitmap(bitmap, w, h, true)
 }
 
 // 프롬프트 구성과 Gemini 호출은 백엔드(HF Space)로 옮겼다 — 클라이언트에 API 키를 두지 않기 위함.
-private suspend fun parseWithBackend(languageType: String, ocrText: String): List<ParsedWord> =
+// 텍스트 대신 이미지를 base64로 실어 보낸다.
+private suspend fun parseImageWithBackend(languageType: String, bitmap: Bitmap): List<ParsedWord> =
     withContext(Dispatchers.IO) {
-        val url = URL("${BuildConfig.BACKEND_BASE_URL}/api/v1/parse-words")
+        val url = URL("${BuildConfig.BACKEND_BASE_URL}/api/v1/parse-words-image")
         val connection = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
             connectTimeout = 30_000
-            readTimeout = 30_000
+            readTimeout = 60_000
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
             setRequestProperty("X-App-Secret", BuildConfig.BACKEND_APP_SECRET)
         }
         try {
+            val jpegBytes = ByteArrayOutputStream().use { stream ->
+                downscaleForUpload(bitmap).compress(Bitmap.CompressFormat.JPEG, 85, stream)
+                stream.toByteArray()
+            }
             val body = JSONObject().apply {
                 put("languageType", languageType)
-                put("ocrText", ocrText)
+                put("imageBase64", Base64.encodeToString(jpegBytes, Base64.NO_WRAP))
+                put("mimeType", "image/jpeg")
             }
             connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
 
@@ -123,7 +135,8 @@ private suspend fun parseWithBackend(languageType: String, ocrText: String): Lis
                 ParsedWord(
                     kanji    = obj.optString("kanji"),
                     furigana = furigana,
-                    meaning  = obj.optString("meaning")
+                    meaning  = obj.optString("meaning"),
+                    variant  = obj.optString("variant").ifBlank { null }
                 )
             }.filter { it.kanji.isNotBlank() || it.meaning.isNotBlank() }
         } catch (e: Exception) {
@@ -133,12 +146,13 @@ private suspend fun parseWithBackend(languageType: String, ocrText: String): Lis
         }
     }
 
-// 사진 선택/OCR/Gemini 파싱을 담은 콘텐츠 — BottomSheet에서 사용.
-// 파싱이 끝나면 onParsed로 결과를 넘기고, 실제 단어 조정은 별도의 전체화면(PhotoWordReviewScreen)에서 진행한다.
+// 사진 선택을 담은 콘텐츠 — BottomSheet에서 사용. 사진을 고르면(OCR 없이) 바로 onReadyForCrop으로
+// 넘기고, 자르기는 별도의 전체화면(PhotoCropScreen)에서 진행한다(바텀시트 안에서는 손가락으로
+// 정밀하게 자르기 어렵기 때문).
 @Composable
 fun PhotoWordAddContent(
     language: String,
-    onParsed: (languageType: String, words: List<Triple<String, String, String>>) -> Unit
+    onReadyForCrop: (languageType: String, bitmap: Bitmap) -> Unit
 ) {
     val context = LocalContext.current
     val scope   = rememberCoroutineScope()
@@ -146,23 +160,22 @@ fun PhotoWordAddContent(
     val book    by db.kanjiDao().getBookByName(language).collectAsState(initial = null)
     val langType = book?.languageType ?: "영어"
 
-    var phase       by remember { mutableStateOf<Phase>(Phase.Pick) }
-    var cameraUri   by remember { mutableStateOf<Uri?>(null) }
-    var errorMsg    by remember { mutableStateOf<String?>(null) }
+    var isLoading by remember { mutableStateOf(false) }
+    var cameraUri by remember { mutableStateOf<Uri?>(null) }
+    var errorMsg  by remember { mutableStateOf<String?>(null) }
 
     fun processUri(uri: Uri) {
-        phase = Phase.Loading
+        isLoading = true
         scope.launch {
-            try {
-                val ocrText = runOcr(context, uri, langType)
-                if (ocrText.isBlank()) { errorMsg = "텍스트를 인식하지 못했습니다."; phase = Phase.Pick; return@launch }
-                val words = parseWithBackend(langType, ocrText)
-                if (words.isEmpty()) { errorMsg = "단어를 파싱하지 못했습니다."; phase = Phase.Pick; return@launch }
-                onParsed(langType, words.map { Triple(it.kanji, it.furigana, it.meaning) })
-            } catch (e: Exception) {
-                errorMsg = e.message ?: "오류가 발생했습니다."
-                phase = Phase.Pick
+            val bitmap = withContext(Dispatchers.IO) {
+                context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
             }
+            if (bitmap == null) {
+                errorMsg = "사진을 불러오지 못했습니다."
+                isLoading = false
+                return@launch
+            }
+            onReadyForCrop(langType, bitmap)
         }
     }
 
@@ -180,13 +193,14 @@ fun PhotoWordAddContent(
         }
     }
 
-    when (phase) {
-        Phase.Pick    -> PickPhase(
+    if (isLoading) {
+        LoadingPhase("사진 불러오는 중...")
+    } else {
+        PickPhase(
             errorMsg  = errorMsg,
             onGallery = { errorMsg = null; galleryLauncher.launch("image/*") },
             onCamera  = { errorMsg = null; cameraPermission.launch(Manifest.permission.CAMERA) }
         )
-        Phase.Loading -> LoadingPhase()
     }
 }
 
@@ -229,7 +243,7 @@ private fun PickPhase(errorMsg: String?, onGallery: () -> Unit, onCamera: () -> 
 }
 
 @Composable
-private fun LoadingPhase() {
+private fun LoadingPhase(message: String = "단어 인식 중...") {
     Box(
         modifier = Modifier.fillMaxWidth().height(180.dp),
         contentAlignment = Alignment.Center
@@ -237,8 +251,303 @@ private fun LoadingPhase() {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             CircularProgressIndicator(color = Gold)
             Spacer(Modifier.height(16.dp))
-            Text("단어 인식 중...", color = Muted, fontSize = 14.sp)
+            Text(message, color = Muted, fontSize = 14.sp)
         }
+    }
+}
+
+private enum class CropDragMode { NONE, MOVE, TL, TR, BL, BR }
+private const val MIN_CROP_SIZE_PX = 120
+
+// 드래그 한 번(dx, dy, 비트맵 픽셀 단위)을 모드에 맞게 cropRect에 반영한다. 코너를 끌면 그
+// 코너만, 안쪽을 끌면 전체를 이동시키고, 항상 최소 크기·이미지 경계 안으로 clamp한다.
+private fun applyCropDrag(rect: Rect, mode: CropDragMode, dx: Float, dy: Float, maxW: Int, maxH: Int): Rect =
+    when (mode) {
+        CropDragMode.MOVE -> {
+            val w = rect.width(); val h = rect.height()
+            val newLeft = (rect.left + dx).toInt().coerceIn(0, maxOf(0, maxW - w))
+            val newTop = (rect.top + dy).toInt().coerceIn(0, maxOf(0, maxH - h))
+            Rect(newLeft, newTop, newLeft + w, newTop + h)
+        }
+        CropDragMode.TL -> Rect(
+            (rect.left + dx).toInt().coerceIn(0, maxOf(0, rect.right - MIN_CROP_SIZE_PX)),
+            (rect.top + dy).toInt().coerceIn(0, maxOf(0, rect.bottom - MIN_CROP_SIZE_PX)),
+            rect.right, rect.bottom
+        )
+        CropDragMode.TR -> Rect(
+            rect.left,
+            (rect.top + dy).toInt().coerceIn(0, maxOf(0, rect.bottom - MIN_CROP_SIZE_PX)),
+            (rect.right + dx).toInt().coerceIn(minOf(maxW, rect.left + MIN_CROP_SIZE_PX), maxW),
+            rect.bottom
+        )
+        CropDragMode.BL -> Rect(
+            (rect.left + dx).toInt().coerceIn(0, maxOf(0, rect.right - MIN_CROP_SIZE_PX)),
+            rect.top,
+            rect.right,
+            (rect.bottom + dy).toInt().coerceIn(minOf(maxH, rect.top + MIN_CROP_SIZE_PX), maxH)
+        )
+        CropDragMode.BR -> Rect(
+            rect.left,
+            rect.top,
+            (rect.right + dx).toInt().coerceIn(minOf(maxW, rect.left + MIN_CROP_SIZE_PX), maxW),
+            (rect.bottom + dy).toInt().coerceIn(minOf(maxH, rect.top + MIN_CROP_SIZE_PX), maxH)
+        )
+        CropDragMode.NONE -> rect
+    }
+
+// 원본 사진을 보여주고, 사용자가 자른 사각형 영역만 잘라서 Gemini(이미지 입력)로 보낼 수
+// 있게 하는 전체화면 페이지. 기존 OCR 파이프라인의 PhotoAreaSelectScreen과 같은 자리에서,
+// 줄 단위로 칠하는 대신 자유 사각형으로 자르는 형태로 동작한다. 파싱까지 이 화면에서 끝내고,
+// 끝나면 onParsed로 결과를 넘긴다.
+@Composable
+fun PhotoCropScreen(
+    languageType: String,
+    bitmap: Bitmap,
+    onBack: () -> Unit,
+    onParsed: (languageType: String, words: List<DraftWord>) -> Unit
+) {
+    BackHandler { onBack() }
+
+    val scope = rememberCoroutineScope()
+    var isParsing by remember { mutableStateOf(false) }
+    var errorMsg  by remember { mutableStateOf<String?>(null) }
+
+    fun confirmCrop(cropRect: Rect) {
+        isParsing = true
+        errorMsg = null
+        scope.launch {
+            try {
+                val cropped = withContext(Dispatchers.Default) {
+                    Bitmap.createBitmap(bitmap, cropRect.left, cropRect.top, cropRect.width(), cropRect.height())
+                }
+                val words = parseImageWithBackend(languageType, cropped)
+                if (words.isEmpty()) { errorMsg = "단어를 파싱하지 못했습니다."; isParsing = false; return@launch }
+                onParsed(languageType, words.map { DraftWord(it.kanji, it.furigana, it.meaning, it.variant) })
+            } catch (e: Exception) {
+                errorMsg = e.message ?: "오류가 발생했습니다."
+                isParsing = false
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Paper)
+            .statusBarsPadding()
+            .padding(top = 32.dp, bottom = 28.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_chevron_left),
+                    contentDescription = "뒤로",
+                    tint = Ink,
+                    modifier = Modifier.size(26.4.dp)
+                )
+            }
+            Text(
+                "영역 자르기",
+                color = Ink,
+                fontSize = 28.sp,
+                fontWeight = FontWeight.ExtraBold,
+                modifier = Modifier.weight(1f)
+            )
+        }
+        Spacer(Modifier.height(14.dp))
+        if (isParsing) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                LoadingPhase("단어 인식 중...")
+            }
+        } else {
+            CropBody(
+                bitmap = bitmap,
+                errorMsg = errorMsg,
+                onConfirm = { rect -> confirmCrop(rect) },
+                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 20.dp)
+            )
+        }
+    }
+}
+
+// 뷰(화면에 보여줄 범위)가 작아질수록 그만큼 화면이 확대되어 보이도록, "고정된 전체 사진
+// 배율"이 아니라 매번 뷰 사각형 크기 기준으로 배율/오프셋을 계산한다 — 그 사각형이 뷰포트를
+// 가득 채우도록 맞추고, 중심이 화면 중앙에 오도록 정렬한다.
+private fun computeCropTransform(rect: ComposeRect, viewportW: Float, viewportH: Float): Triple<Float, Float, Float> {
+    val w = rect.width.coerceAtLeast(1f)
+    val h = rect.height.coerceAtLeast(1f)
+    val scale = minOf(viewportW / w, viewportH / h)
+    val centerX = rect.left + w / 2f
+    val centerY = rect.top + h / 2f
+    val offsetX = viewportW / 2f - centerX * scale
+    val offsetY = viewportH / 2f - centerY * scale
+    return Triple(scale, offsetX, offsetY)
+}
+
+private fun Rect.toComposeRectF(): ComposeRect =
+    ComposeRect(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat())
+
+private fun ComposeRect.unionWith(other: ComposeRect): ComposeRect = ComposeRect(
+    left = minOf(left, other.left),
+    top = minOf(top, other.top),
+    right = maxOf(right, other.right),
+    bottom = maxOf(bottom, other.bottom)
+)
+
+// Animatable로 뷰 사각형을 다루기 위한 변환기 — Compose Rect에는 기본 제공 VectorConverter가
+// 없어서 left/top/right/bottom 4개를 AnimationVector4D로 직접 매핑한다.
+private val ComposeRectVectorConverter: TwoWayConverter<ComposeRect, AnimationVector4D> = TwoWayConverter(
+    convertToVector = { rect -> AnimationVector4D(rect.left, rect.top, rect.right, rect.bottom) },
+    convertFromVector = { vector -> ComposeRect(vector.v1, vector.v2, vector.v3, vector.v4) }
+)
+
+private fun cropModeAt(
+    point: Offset,
+    rect: Rect,
+    scale: Float,
+    offsetX: Float,
+    offsetY: Float,
+    handleRadiusPx: Float
+): CropDragMode {
+    fun toScreen(x: Int, y: Int) = Offset(offsetX + x * scale, offsetY + y * scale)
+    val tl = toScreen(rect.left, rect.top)
+    val tr = toScreen(rect.right, rect.top)
+    val bl = toScreen(rect.left, rect.bottom)
+    val br = toScreen(rect.right, rect.bottom)
+    fun near(a: Offset, b: Offset): Boolean {
+        val dx = a.x - b.x; val dy = a.y - b.y
+        return dx * dx + dy * dy <= handleRadiusPx * handleRadiusPx
+    }
+    return when {
+        near(point, tl) -> CropDragMode.TL
+        near(point, tr) -> CropDragMode.TR
+        near(point, bl) -> CropDragMode.BL
+        near(point, br) -> CropDragMode.BR
+        point.x in tl.x..br.x && point.y in tl.y..br.y -> CropDragMode.MOVE
+        else -> CropDragMode.NONE
+    }
+}
+
+// 자르기 사각형(cropRect, 실제 선택 영역)과 화면에 보여줄 뷰 사각형(viewRect)을 분리했다.
+// 코너를 끌어 영역을 "늘릴" 때는 viewRect를 그 자리에서 바로 cropRect를 덮도록 넓혀서
+// 실시간으로 줌아웃되고, "줄일" 때는 viewRect를 그대로 두어(줄어든 cropRect는 이미 그 안에
+// 포함되므로) 화면이 즉시 확대되지 않는다. 손을 떼고 0.5초 뒤에도 다른 드래그가 없으면
+// viewRect를 cropRect 크기로 애니메이션으로 좁혀서(줌인) "쫙 딸려오는" 느낌을 만든다.
+@Composable
+private fun CropBody(
+    bitmap: Bitmap,
+    errorMsg: String?,
+    onConfirm: (Rect) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    var cropRect by remember(bitmap) { mutableStateOf(Rect(0, 0, bitmap.width, bitmap.height)) }
+    val viewRect = remember(bitmap) {
+        Animatable(
+            Rect(0, 0, bitmap.width, bitmap.height).toComposeRectF(),
+            ComposeRectVectorConverter
+        )
+    }
+    var pendingSnapJob by remember { mutableStateOf<Job?>(null) }
+
+    fun growViewToFit(rect: Rect) {
+        pendingSnapJob?.cancel()
+        val target = viewRect.value.unionWith(rect.toComposeRectF())
+        scope.launch { viewRect.snapTo(target) }
+    }
+
+    fun scheduleZoomInToFit(rect: Rect) {
+        pendingSnapJob = scope.launch {
+            delay(500)
+            viewRect.animateTo(rect.toComposeRectF(), animationSpec = tween(350))
+        }
+    }
+
+    Column(modifier = modifier) {
+        Text(
+            "학습할 부분만 남기고 잘라내세요.",
+            color = Muted, fontSize = 12.sp
+        )
+        Spacer(Modifier.height(12.dp))
+        BoxWithConstraints(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .background(Line.copy(alpha = 0.15f))
+        ) {
+            val maxWidthPx  = with(density) { maxWidth.toPx() }
+            val maxHeightPx = with(density) { maxHeight.toPx() }
+            val handleRadiusPx = with(density) { 20.dp.toPx() }
+            val (scale, offsetX, offsetY) = computeCropTransform(viewRect.value, maxWidthPx, maxHeightPx)
+
+            Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(bitmap) {
+                        var mode = CropDragMode.NONE
+                        detectDragGestures(
+                            onDragStart = { start ->
+                                pendingSnapJob?.cancel()
+                                val (s, ox, oy) = computeCropTransform(viewRect.value, maxWidthPx, maxHeightPx)
+                                mode = cropModeAt(start, cropRect, s, ox, oy, handleRadiusPx)
+                            },
+                            onDragEnd = {
+                                if (mode != CropDragMode.NONE) scheduleZoomInToFit(cropRect)
+                                mode = CropDragMode.NONE
+                            },
+                            onDragCancel = { mode = CropDragMode.NONE }
+                        ) { change, dragAmount ->
+                            if (mode == CropDragMode.NONE) return@detectDragGestures
+                            change.consume()
+                            val (s, _, _) = computeCropTransform(viewRect.value, maxWidthPx, maxHeightPx)
+                            val dxBmp = dragAmount.x / s
+                            val dyBmp = dragAmount.y / s
+                            cropRect = applyCropDrag(cropRect, mode, dxBmp, dyBmp, bitmap.width, bitmap.height)
+                            growViewToFit(cropRect)
+                        }
+                    }
+            ) {
+                drawImage(
+                    image = bitmap.asImageBitmap(),
+                    dstOffset = IntOffset(offsetX.roundToInt(), offsetY.roundToInt()),
+                    dstSize = IntSize((bitmap.width * scale).roundToInt(), (bitmap.height * scale).roundToInt())
+                )
+
+                fun toScreen(x: Int, y: Int) = Offset(offsetX + x * scale, offsetY + y * scale)
+                val cropTopLeft = toScreen(cropRect.left, cropRect.top)
+                val cropBottomRight = toScreen(cropRect.right, cropRect.bottom)
+                val dim = Color.Black.copy(alpha = 0.5f)
+                // 자를 영역 바깥을 어둡게 — 위/아래/좌/우 네 조각으로 나눠 그린다.
+                drawRect(color = dim, topLeft = Offset(0f, 0f), size = Size(size.width, cropTopLeft.y))
+                drawRect(color = dim, topLeft = Offset(0f, cropBottomRight.y), size = Size(size.width, size.height - cropBottomRight.y))
+                drawRect(color = dim, topLeft = Offset(0f, cropTopLeft.y), size = Size(cropTopLeft.x, cropBottomRight.y - cropTopLeft.y))
+                drawRect(color = dim, topLeft = Offset(cropBottomRight.x, cropTopLeft.y), size = Size(size.width - cropBottomRight.x, cropBottomRight.y - cropTopLeft.y))
+                drawRect(
+                    color = Gold,
+                    topLeft = cropTopLeft,
+                    size = Size(cropBottomRight.x - cropTopLeft.x, cropBottomRight.y - cropTopLeft.y),
+                    style = Stroke(width = 2.dp.toPx())
+                )
+                listOf(cropTopLeft, Offset(cropBottomRight.x, cropTopLeft.y), Offset(cropTopLeft.x, cropBottomRight.y), cropBottomRight)
+                    .forEach { corner -> drawCircle(color = Gold, radius = 6.dp.toPx(), center = corner) }
+            }
+        }
+        if (errorMsg != null) {
+            Spacer(Modifier.height(8.dp))
+            Text(errorMsg, color = Red, fontSize = 13.sp)
+        }
+        Spacer(Modifier.height(16.dp))
+        Button(
+            onClick = { onConfirm(cropRect) },
+            enabled = cropRect.width() > 0 && cropRect.height() > 0,
+            shape = RoundedCornerShape(12.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Ink, contentColor = Paper),
+            modifier = Modifier.fillMaxWidth().height(52.dp)
+        ) { Text("이 부분으로 계속하기", fontWeight = FontWeight.Bold) }
     }
 }
 
@@ -248,7 +557,7 @@ private fun LoadingPhase() {
 fun PhotoWordReviewScreen(
     language: String,
     languageType: String,
-    initialWords: List<Triple<String, String, String>>,
+    initialWords: List<DraftWord>,
     onBack: () -> Unit
 ) {
     BackHandler { onBack() }
@@ -300,7 +609,7 @@ fun PhotoWordReviewScreen(
                 modifier = Modifier.weight(1f)
             )
             IconButton(onClick = {
-                editWords = editWords + Triple("", "", "")
+                editWords = editWords + DraftWord("", "", "")
                 selected  = selected + true
             }) {
                 Icon(
@@ -343,7 +652,7 @@ fun PhotoWordReviewScreen(
             onClick = {
                 val toInsert = editWords.zip(selected)
                     .filter { (_, sel) -> sel }
-                    .map { (w, _) -> KanjiWord(language = language, kanji = w.first, furigana = w.second, meaning = w.third) }
+                    .map { (w, _) -> KanjiWord(language = language, kanji = w.kanji, furigana = w.furigana, meaning = w.meaning, variant = w.variant) }
                 scope.launch {
                     db.kanjiDao().insertAll(toInsert)
                     onBack()
@@ -360,26 +669,27 @@ fun PhotoWordReviewScreen(
 @Composable
 private fun ParsedWordCard(
     languageType: String,
-    word: Triple<String, String, String>,
+    word: DraftWord,
     selected: Boolean,
     label1: String,
     label2: String,
     onToggle: () -> Unit,
-    onChange: (Triple<String, String, String>) -> Unit,
+    onChange: (DraftWord) -> Unit,
     onDelete: () -> Unit
 ) {
     val isJapanese = languageType == "일본어"
+    val showVariant = languageType == "한자" || languageType == "중국어"
     var readings by remember {
         mutableStateOf(
             if (isJapanese)
-                word.second.split("|").map { it.trim() }.filter { it.isNotEmpty() }.ifEmpty { listOf("") }
-            else listOf(word.second)
+                word.furigana.split("|").map { it.trim() }.filter { it.isNotEmpty() }.ifEmpty { listOf("") }
+            else listOf(word.furigana)
         )
     }
 
     fun notifyReadings(newReadings: List<String>) {
         readings = newReadings
-        onChange(word.copy(second = newReadings.map { it.trim() }.filter { it.isNotEmpty() }.joinToString("|")))
+        onChange(word.copy(furigana = newReadings.map { it.trim() }.filter { it.isNotEmpty() }.joinToString("|")))
     }
 
     Row(
@@ -397,7 +707,7 @@ private fun ParsedWordCard(
         )
         Spacer(Modifier.width(8.dp))
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            WordField(label1, word.first) { onChange(word.copy(first = it)) }
+            WordField(label1, word.kanji) { onChange(word.copy(kanji = it)) }
             if (isJapanese) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(label2, color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold,
@@ -446,9 +756,35 @@ private fun ParsedWordCard(
                     }
                 }
             } else {
-                WordField(label2, word.second) { onChange(word.copy(second = it)) }
+                WordField(label2, word.furigana) { onChange(word.copy(furigana = it)) }
             }
-            WordField("뜻", word.third) { onChange(word.copy(third = it)) }
+            WordField("뜻", word.meaning) { onChange(word.copy(meaning = it)) }
+            if (showVariant) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("간/번체", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(end = 8.dp))
+                    listOf("간체", "번체").forEach { label ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .padding(end = 10.dp)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) { onChange(word.copy(variant = if (word.variant == label) null else label)) }
+                        ) {
+                            Checkbox(
+                                checked = word.variant == label,
+                                onCheckedChange = { checked ->
+                                    onChange(word.copy(variant = if (checked) label else null))
+                                },
+                                colors = CheckboxDefaults.colors(checkedColor = Gold, uncheckedColor = Muted)
+                            )
+                            Text(label, color = Ink, fontSize = 13.sp)
+                        }
+                    }
+                }
+            }
         }
         Spacer(Modifier.width(8.dp))
         Icon(

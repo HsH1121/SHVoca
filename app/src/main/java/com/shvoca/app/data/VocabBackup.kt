@@ -69,7 +69,7 @@ suspend fun exportVocabToJson(dao: KanjiDao): String {
                     put("kanji", word.kanji)
                     put("furigana", word.furigana)
                     put("meaning", word.meaning)
-                    put("variant", word.variant)
+                    put("variant", word.variant ?: "")
                     put("memo", word.memo)
                     put("bookmarked", word.bookmarked)
                 }
@@ -177,6 +177,6 @@ private fun BackupWord.toKanjiWord(language: String) = KanjiWord(
     furigana = furigana,
     meaning = meaning,
     bookmarked = bookmarked,
-    variant = variant,
+    variant = variant.ifBlank { null },
     memo = memo
 )

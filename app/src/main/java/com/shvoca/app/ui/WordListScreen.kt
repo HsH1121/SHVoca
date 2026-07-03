@@ -2,6 +2,7 @@
 
 package com.shvoca.app.ui
 
+import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.foundation.background
@@ -52,7 +53,7 @@ fun WordListScreen(
     onWordSelected: (startIndex: Int, wordIds: List<Int>?) -> Unit,
     onShuffle: (wordIds: List<Int>?) -> Unit,
     onTest: () -> Unit,
-    onPhotoParsed: (languageType: String, words: List<Triple<String, String, String>>) -> Unit,
+    onPhotoReadyForCrop: (languageType: String, bitmap: Bitmap) -> Unit,
 ) {
     BackHandler { onBack() }
 
@@ -324,7 +325,7 @@ fun WordListScreen(
             initialKanji = target.kanji,
             initialFurigana = target.furigana,
             initialMeaning = target.meaning,
-            initialVariant = target.variant,
+            initialVariant = target.variant ?: "",
             title = "단어 수정",
             confirmLabel = "수정",
             onDismiss = { editTarget = null },
@@ -382,9 +383,9 @@ fun WordListScreen(
                 Spacer(Modifier.height(24.dp))
                 PhotoWordAddContent(
                     language = language,
-                    onParsed = { langType, words ->
+                    onReadyForCrop = { langType, bitmap ->
                         showPhotoSheet = false
-                        onPhotoParsed(langType, words)
+                        onPhotoReadyForCrop(langType, bitmap)
                     }
                 )
             }
