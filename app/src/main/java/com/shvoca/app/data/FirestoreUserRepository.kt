@@ -14,7 +14,7 @@ class FirestoreUserRepository : RemoteUserRepository {
     private val configRef = db.collection("config").document("app")
     private fun nicknameRef(nickname: String) = db.collection("nicknames").document(nickname)
     private fun blockedDeviceRef(deviceId: String) = db.collection("blockedDevices").document(deviceId)
-    private val loginLogsCollection = db.collection("loginLogs")
+    private fun loginLogsRef(nickname: String) = nicknameRef(nickname).collection("loginLogs")
 
     override suspend fun register(nickname: String, deviceId: String): RegisterResult = try {
         val outcome = db.runTransaction { tx ->
@@ -72,15 +72,18 @@ class FirestoreUserRepository : RemoteUserRepository {
         VerifyResult.Error(e.message ?: "확인에 실패했어요.")
     }
 
+    // nicknames/{nickname}/loginLogs 서브컬렉션에 쌓는다 — 최상위 컬렉션으로 두면 nicknames처럼
+    // 공개 조회(read: true)가 필요할 일이 없는데도 굳이 따로 관리해야 해서, 유저 문서에 딸린
+    // 서브컬렉션으로 둬서 콘솔에서도 해당 유저 문서 아래 바로 보이게 했다.
     // 여러 시각을 한 번의 배치로 올린다 — 일부만 성공하는 경우를 피해 호출부가
     // "전부 성공했을 때만 로컬 큐 삭제"를 단순하게 판단할 수 있게 한다.
     override suspend fun logAppOpens(nickname: String, deviceId: String, loggedAtMillis: List<Long>): Boolean {
         if (loggedAtMillis.isEmpty()) return true
         return try {
             val batch = db.batch()
+            val logsRef = loginLogsRef(nickname)
             loggedAtMillis.forEach { millis ->
-                batch.set(loginLogsCollection.document(), mapOf(
-                    "nickname" to nickname,
+                batch.set(logsRef.document(), mapOf(
                     "deviceId" to deviceId,
                     "loggedAt" to Timestamp(Date(millis))
                 ))
