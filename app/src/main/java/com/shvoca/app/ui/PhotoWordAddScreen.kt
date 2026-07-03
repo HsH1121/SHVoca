@@ -13,10 +13,12 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CameraAlt
@@ -28,8 +30,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
@@ -57,7 +61,9 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 private data class ParsedWord(val kanji: String, val furigana: String, val meaning: String)
-private enum class Phase { Pick, Loading }
+// TextSelect: OCR로 인식된 텍스트 중 Gemini로 보낼 부분을 사용자가 직접 고르는 단계.
+// 드래그로 원하는 부분만 선택하거나, 우측 상단 '전체 선택'으로 전체를 보낼 수 있다.
+private enum class Phase { Pick, Recognizing, TextSelect, Parsing }
 
 private fun createImageUri(context: Context): Uri {
     val dir = File(context.cacheDir, "images").also { it.mkdirs() }
@@ -149,14 +155,32 @@ fun PhotoWordAddContent(
     var phase       by remember { mutableStateOf<Phase>(Phase.Pick) }
     var cameraUri   by remember { mutableStateOf<Uri?>(null) }
     var errorMsg    by remember { mutableStateOf<String?>(null) }
+    var ocrField    by remember { mutableStateOf(TextFieldValue("")) }
 
     fun processUri(uri: Uri) {
-        phase = Phase.Loading
+        phase = Phase.Recognizing
         scope.launch {
             try {
                 val ocrText = runOcr(context, uri, langType)
                 if (ocrText.isBlank()) { errorMsg = "텍스트를 인식하지 못했습니다."; phase = Phase.Pick; return@launch }
-                val words = parseWithBackend(langType, ocrText)
+                // 아무것도 선택 안 된 상태로 시작 — 드래그로 고르거나 '전체 선택'을 눌러야 다음으로 넘어간다.
+                ocrField = TextFieldValue(ocrText)
+                phase = Phase.TextSelect
+            } catch (e: Exception) {
+                errorMsg = e.message ?: "오류가 발생했습니다."
+                phase = Phase.Pick
+            }
+        }
+    }
+
+    fun confirmSelection() {
+        val range = ocrField.selection
+        val selectedText = ocrField.text.substring(minOf(range.start, range.end), maxOf(range.start, range.end))
+        if (selectedText.isBlank()) return
+        phase = Phase.Parsing
+        scope.launch {
+            try {
+                val words = parseWithBackend(langType, selectedText)
                 if (words.isEmpty()) { errorMsg = "단어를 파싱하지 못했습니다."; phase = Phase.Pick; return@launch }
                 onParsed(langType, words.map { Triple(it.kanji, it.furigana, it.meaning) })
             } catch (e: Exception) {
@@ -181,12 +205,20 @@ fun PhotoWordAddContent(
     }
 
     when (phase) {
-        Phase.Pick    -> PickPhase(
+        Phase.Pick       -> PickPhase(
             errorMsg  = errorMsg,
             onGallery = { errorMsg = null; galleryLauncher.launch("image/*") },
             onCamera  = { errorMsg = null; cameraPermission.launch(Manifest.permission.CAMERA) }
         )
-        Phase.Loading -> LoadingPhase()
+        Phase.Recognizing -> LoadingPhase("텍스트 인식 중...")
+        Phase.TextSelect  -> TextSelectPhase(
+            value       = ocrField,
+            onValueChange = { ocrField = it },
+            onSelectAll = { ocrField = ocrField.copy(selection = TextRange(0, ocrField.text.length)) },
+            onCancel    = { phase = Phase.Pick },
+            onConfirm   = { confirmSelection() }
+        )
+        Phase.Parsing     -> LoadingPhase("단어 인식 중...")
     }
 }
 
@@ -229,7 +261,7 @@ private fun PickPhase(errorMsg: String?, onGallery: () -> Unit, onCamera: () -> 
 }
 
 @Composable
-private fun LoadingPhase() {
+private fun LoadingPhase(message: String = "단어 인식 중...") {
     Box(
         modifier = Modifier.fillMaxWidth().height(180.dp),
         contentAlignment = Alignment.Center
@@ -237,7 +269,70 @@ private fun LoadingPhase() {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             CircularProgressIndicator(color = Gold)
             Spacer(Modifier.height(16.dp))
-            Text("단어 인식 중...", color = Muted, fontSize = 14.sp)
+            Text(message, color = Muted, fontSize = 14.sp)
+        }
+    }
+}
+
+// OCR로 인식된 전체 텍스트를 보여주고, 그중 Gemini로 보낼 부분만 고르게 하는 단계.
+// readOnly TextField라 편집은 안 되지만 드래그 선택(TextFieldValue.selection)은 그대로 동작한다.
+@Composable
+private fun TextSelectPhase(
+    value: TextFieldValue,
+    onValueChange: (TextFieldValue) -> Unit,
+    onSelectAll: () -> Unit,
+    onCancel: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    val hasSelection = value.selection.start != value.selection.end
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "Gemini로 보낼 부분만 드래그로 선택하세요",
+                color = Muted, fontSize = 12.sp,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(onClick = onSelectAll) {
+                Text("전체 선택", color = Gold, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            value = value,
+            onValueChange = onValueChange,
+            readOnly = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 120.dp, max = 260.dp)
+                .verticalScroll(rememberScrollState()),
+            textStyle = LocalTextStyle.current.copy(fontSize = 14.sp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = Gold, unfocusedBorderColor = Line,
+                focusedTextColor = Ink, unfocusedTextColor = Ink,
+                cursorColor = Gold,
+                focusedContainerColor = Paper, unfocusedContainerColor = Paper
+            )
+        )
+        Spacer(Modifier.height(16.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            OutlinedButton(
+                onClick = onCancel,
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = Ink),
+                modifier = Modifier.height(52.dp)
+            ) { Text("다시 선택") }
+            Button(
+                onClick = onConfirm,
+                enabled = hasSelection,
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Ink, contentColor = Paper),
+                modifier = Modifier.weight(1f).height(52.dp)
+            ) { Text("선택한 부분으로 계속하기", fontWeight = FontWeight.Bold) }
         }
     }
 }
