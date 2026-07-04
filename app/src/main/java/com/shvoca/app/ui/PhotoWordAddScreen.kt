@@ -38,13 +38,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect as ComposeRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalContext
@@ -544,8 +544,21 @@ private fun CropBody(
                 val newScale = oldScale * z
                 val newW = v.width / z
                 val newH = v.height / z
-                val newCenterX = focalBmpX + (maxWidthPx / 2f - curCentroidScreen.x) / newScale
-                val newCenterY = focalBmpY + (maxHeightPx / 2f - curCentroidScreen.y) / newScale
+                var newCenterX = focalBmpX + (maxWidthPx / 2f - curCentroidScreen.x) / newScale
+                var newCenterY = focalBmpY + (maxHeightPx / 2f - curCentroidScreen.y) / newScale
+
+                // 사진을 이 스케일로 그렸을 때 뷰포트 가로/세로를 완전히 덮으려면 중심점이 있어야
+                // 할 범위. 이 범위 밖으로 나가면 사진 가장자리 너머의 빈 배경이 보이게 되므로,
+                // 팬/줌 결과를 이 범위 안으로 고정해 사진이 뷰포트를 항상 채우도록 한다.
+                val halfViewportBmpW = maxWidthPx / (2f * newScale)
+                val halfViewportBmpH = maxHeightPx / (2f * newScale)
+                newCenterX = if (halfViewportBmpW <= bitmap.width - halfViewportBmpW) {
+                    newCenterX.coerceIn(halfViewportBmpW, bitmap.width - halfViewportBmpW)
+                } else bitmap.width / 2f
+                newCenterY = if (halfViewportBmpH <= bitmap.height - halfViewportBmpH) {
+                    newCenterY.coerceIn(halfViewportBmpH, bitmap.height - halfViewportBmpH)
+                } else bitmap.height / 2f
+
                 val newViewRect = ComposeRect(
                     newCenterX - newW / 2f, newCenterY - newH / 2f,
                     newCenterX + newW / 2f, newCenterY + newH / 2f
@@ -609,7 +622,6 @@ private fun CropBody(
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
-                    .clipToBounds()
                     .pointerInput(bitmap) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
@@ -663,11 +675,16 @@ private fun CropBody(
                         }
                     }
             ) {
-                drawImage(
-                    image = bitmap.asImageBitmap(),
-                    dstOffset = IntOffset(offsetX.roundToInt(), offsetY.roundToInt()),
-                    dstSize = IntSize((bitmap.width * scale).roundToInt(), (bitmap.height * scale).roundToInt())
-                )
+                // 사진만 캔버스 영역 안으로 잘라 그린다 — 크롭 박스(어둡게 칠한 바깥 영역, 테두리,
+                // 모서리 핸들)는 이 clip 밖이라, 사진을 당기거나 확대해도 헤더 쪽을 침범하지 않으면서
+                // 크롭 박스 자체는 캔버스 경계에서 잘리지 않고 배경 영역 위로 그대로 그려진다.
+                clipRect {
+                    drawImage(
+                        image = bitmap.asImageBitmap(),
+                        dstOffset = IntOffset(offsetX.roundToInt(), offsetY.roundToInt()),
+                        dstSize = IntSize((bitmap.width * scale).roundToInt(), (bitmap.height * scale).roundToInt())
+                    )
+                }
 
                 fun toScreen(x: Int, y: Int) = Offset(offsetX + x * scale, offsetY + y * scale)
                 val cropTopLeft = toScreen(cropRect.left, cropRect.top)
