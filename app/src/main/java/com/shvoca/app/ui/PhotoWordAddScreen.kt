@@ -62,6 +62,7 @@ import com.shvoca.app.ui.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -278,12 +279,11 @@ private fun LoadingPhase(message: String = "단어 인식 중...") {
     }
 }
 
-private enum class CropDragMode { NONE, MOVE, TL, TR, BL, BR, TOP, BOTTOM, LEFT, RIGHT }
+private enum class CropDragMode { NONE, MOVE, TL, TR, BL, BR }
 private const val MIN_CROP_SIZE_PX = 120
 
 // 드래그 한 번(dx, dy, 비트맵 픽셀 단위)을 모드에 맞게 cropRect에 반영한다. 코너를 끌면 그
-// 코너만, 변의 중앙을 끌면 그 변만(수평 또는 수직으로만), 안쪽을 끌면 전체를 이동시키고,
-// 항상 최소 크기·이미지 경계 안으로 clamp한다.
+// 코너만, 안쪽을 끌면 전체를 이동시키고, 항상 최소 크기·이미지 경계 안으로 clamp한다.
 private fun applyCropDrag(rect: Rect, mode: CropDragMode, dx: Float, dy: Float, maxW: Int, maxH: Int): Rect =
     when (mode) {
         CropDragMode.MOVE -> {
@@ -314,24 +314,6 @@ private fun applyCropDrag(rect: Rect, mode: CropDragMode, dx: Float, dy: Float, 
             rect.top,
             (rect.right + dx).toInt().coerceIn(minOf(maxW, rect.left + MIN_CROP_SIZE_PX), maxW),
             (rect.bottom + dy).toInt().coerceIn(minOf(maxH, rect.top + MIN_CROP_SIZE_PX), maxH)
-        )
-        CropDragMode.TOP -> Rect(
-            rect.left,
-            (rect.top + dy).toInt().coerceIn(0, maxOf(0, rect.bottom - MIN_CROP_SIZE_PX)),
-            rect.right, rect.bottom
-        )
-        CropDragMode.BOTTOM -> Rect(
-            rect.left, rect.top, rect.right,
-            (rect.bottom + dy).toInt().coerceIn(minOf(maxH, rect.top + MIN_CROP_SIZE_PX), maxH)
-        )
-        CropDragMode.LEFT -> Rect(
-            (rect.left + dx).toInt().coerceIn(0, maxOf(0, rect.right - MIN_CROP_SIZE_PX)),
-            rect.top, rect.right, rect.bottom
-        )
-        CropDragMode.RIGHT -> Rect(
-            rect.left, rect.top,
-            (rect.right + dx).toInt().coerceIn(minOf(maxW, rect.left + MIN_CROP_SIZE_PX), maxW),
-            rect.bottom
         )
         CropDragMode.NONE -> rect
     }
@@ -451,18 +433,13 @@ private fun cropModeAt(
     scale: Float,
     offsetX: Float,
     offsetY: Float,
-    handleRadiusPx: Float,
-    cornerRadiusPx: Float = handleRadiusPx
+    cornerRadiusPx: Float
 ): CropDragMode {
     fun toScreen(x: Int, y: Int) = Offset(offsetX + x * scale, offsetY + y * scale)
     val tl = toScreen(rect.left, rect.top)
     val tr = toScreen(rect.right, rect.top)
     val bl = toScreen(rect.left, rect.bottom)
     val br = toScreen(rect.right, rect.bottom)
-    val topMid = Offset((tl.x + tr.x) / 2f, tl.y)
-    val bottomMid = Offset((bl.x + br.x) / 2f, bl.y)
-    val leftMid = Offset(tl.x, (tl.y + bl.y) / 2f)
-    val rightMid = Offset(tr.x, (tr.y + br.y) / 2f)
     fun near(a: Offset, b: Offset, radius: Float): Boolean {
         val dx = a.x - b.x; val dy = a.y - b.y
         return dx * dx + dy * dy <= radius * radius
@@ -472,10 +449,6 @@ private fun cropModeAt(
         near(point, tr, cornerRadiusPx) -> CropDragMode.TR
         near(point, bl, cornerRadiusPx) -> CropDragMode.BL
         near(point, br, cornerRadiusPx) -> CropDragMode.BR
-        near(point, topMid, handleRadiusPx) -> CropDragMode.TOP
-        near(point, bottomMid, handleRadiusPx) -> CropDragMode.BOTTOM
-        near(point, leftMid, handleRadiusPx) -> CropDragMode.LEFT
-        near(point, rightMid, handleRadiusPx) -> CropDragMode.RIGHT
         point.x in tl.x..br.x && point.y in tl.y..br.y -> CropDragMode.MOVE
         else -> CropDragMode.NONE
     }
@@ -504,6 +477,13 @@ private fun CropBody(
     }
     var pendingSnapJob by remember { mutableStateOf<Job?>(null) }
 
+    // 화면이 좁아서 손가락이 화면 가장자리에 닿으면 더 이상 드래그로는 crop 영역을 키울 수
+    // 없다. 그래서 핸들을 잡은 채 화면 가장자리 부근에 손가락을 대고 있으면, 움직이지 않아도
+    // 그 방향으로 계속 영역이 커지도록(동시에 뷰도 계속 줌아웃되도록) 아래 dragMode/pointerPos를
+    // 별도의 프레임 루프가 폴링한다.
+    var dragMode by remember { mutableStateOf(CropDragMode.NONE) }
+    var pointerPos by remember { mutableStateOf(Offset.Zero) }
+
     fun growViewToFit(rect: Rect) {
         pendingSnapJob?.cancel()
         val target = viewRect.value.unionWith(rect.toComposeRectF())
@@ -531,33 +511,74 @@ private fun CropBody(
         ) {
             val maxWidthPx  = with(density) { maxWidth.toPx() }
             val maxHeightPx = with(density) { maxHeight.toPx() }
-            val handleRadiusPx = with(density) { 20.dp.toPx() }
-            val cornerRadiusPx = with(density) { 32.dp.toPx() }
+            val cornerRadiusPx = with(density) { (32 * 0.7f).dp.toPx() }
             val (scale, offsetX, offsetY) = computeCropTransform(viewRect.value, maxWidthPx, maxHeightPx)
+
+            val edgeMarginPx = with(density) { 36.dp.toPx() }
+            val autoExpandStepPx = with(density) { (500 * 0.7f).dp.toPx() } * (16f / 1000f)
+
+            LaunchedEffect(bitmap) {
+                while (isActive) {
+                    delay(16)
+                    val mode = dragMode
+                    if (mode == CropDragMode.NONE || mode == CropDragMode.MOVE) continue
+                    val pos = pointerPos
+                    val nearLeft = pos.x <= edgeMarginPx
+                    val nearRight = pos.x >= maxWidthPx - edgeMarginPx
+                    val nearTop = pos.y <= edgeMarginPx
+                    val nearBottom = pos.y >= maxHeightPx - edgeMarginPx
+                    var dxScreen = 0f
+                    var dyScreen = 0f
+                    when (mode) {
+                        CropDragMode.TL -> {
+                            if (nearLeft) dxScreen -= autoExpandStepPx
+                            if (nearTop) dyScreen -= autoExpandStepPx
+                        }
+                        CropDragMode.TR -> {
+                            if (nearRight) dxScreen += autoExpandStepPx
+                            if (nearTop) dyScreen -= autoExpandStepPx
+                        }
+                        CropDragMode.BL -> {
+                            if (nearLeft) dxScreen -= autoExpandStepPx
+                            if (nearBottom) dyScreen += autoExpandStepPx
+                        }
+                        CropDragMode.BR -> {
+                            if (nearRight) dxScreen += autoExpandStepPx
+                            if (nearBottom) dyScreen += autoExpandStepPx
+                        }
+                        else -> {}
+                    }
+                    if (dxScreen == 0f && dyScreen == 0f) continue
+                    val (s, _, _) = computeCropTransform(viewRect.value, maxWidthPx, maxHeightPx)
+                    cropRect = applyCropDrag(cropRect, mode, dxScreen / s, dyScreen / s, bitmap.width, bitmap.height)
+                    growViewToFit(cropRect)
+                }
+            }
 
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
                     .pointerInput(bitmap) {
-                        var mode = CropDragMode.NONE
                         detectDragGestures(
                             onDragStart = { start ->
                                 pendingSnapJob?.cancel()
                                 val (s, ox, oy) = computeCropTransform(viewRect.value, maxWidthPx, maxHeightPx)
-                                mode = cropModeAt(start, cropRect, s, ox, oy, handleRadiusPx, cornerRadiusPx)
+                                dragMode = cropModeAt(start, cropRect, s, ox, oy, cornerRadiusPx)
+                                pointerPos = start
                             },
                             onDragEnd = {
-                                if (mode != CropDragMode.NONE) scheduleZoomInToFit(cropRect)
-                                mode = CropDragMode.NONE
+                                if (dragMode != CropDragMode.NONE) scheduleZoomInToFit(cropRect)
+                                dragMode = CropDragMode.NONE
                             },
-                            onDragCancel = { mode = CropDragMode.NONE }
+                            onDragCancel = { dragMode = CropDragMode.NONE }
                         ) { change, dragAmount ->
-                            if (mode == CropDragMode.NONE) return@detectDragGestures
+                            if (dragMode == CropDragMode.NONE) return@detectDragGestures
                             change.consume()
+                            pointerPos = change.position
                             val (s, _, _) = computeCropTransform(viewRect.value, maxWidthPx, maxHeightPx)
                             val dxBmp = dragAmount.x / s
                             val dyBmp = dragAmount.y / s
-                            cropRect = applyCropDrag(cropRect, mode, dxBmp, dyBmp, bitmap.width, bitmap.height)
+                            cropRect = applyCropDrag(cropRect, dragMode, dxBmp, dyBmp, bitmap.width, bitmap.height)
                             growViewToFit(cropRect)
                         }
                     }
@@ -585,18 +606,6 @@ private fun CropBody(
                 )
                 listOf(cropTopLeft, Offset(cropBottomRight.x, cropTopLeft.y), Offset(cropTopLeft.x, cropBottomRight.y), cropBottomRight)
                     .forEach { corner -> drawCircle(color = Gold, radius = 6.dp.toPx(), center = corner) }
-
-                // 변의 중앙에도 수평/수직 전용 크기 조절이 가능함을 보여주는 작은 막대 핸들을 그린다.
-                val edgeHandleLen = 16.dp.toPx()
-                val edgeHandleWidth = 4.dp.toPx()
-                val topMid = Offset((cropTopLeft.x + cropBottomRight.x) / 2f, cropTopLeft.y)
-                val bottomMid = Offset((cropTopLeft.x + cropBottomRight.x) / 2f, cropBottomRight.y)
-                val leftMid = Offset(cropTopLeft.x, (cropTopLeft.y + cropBottomRight.y) / 2f)
-                val rightMid = Offset(cropBottomRight.x, (cropTopLeft.y + cropBottomRight.y) / 2f)
-                drawLine(Gold, Offset(topMid.x - edgeHandleLen / 2f, topMid.y), Offset(topMid.x + edgeHandleLen / 2f, topMid.y), strokeWidth = edgeHandleWidth)
-                drawLine(Gold, Offset(bottomMid.x - edgeHandleLen / 2f, bottomMid.y), Offset(bottomMid.x + edgeHandleLen / 2f, bottomMid.y), strokeWidth = edgeHandleWidth)
-                drawLine(Gold, Offset(leftMid.x, leftMid.y - edgeHandleLen / 2f), Offset(leftMid.x, leftMid.y + edgeHandleLen / 2f), strokeWidth = edgeHandleWidth)
-                drawLine(Gold, Offset(rightMid.x, rightMid.y - edgeHandleLen / 2f), Offset(rightMid.x, rightMid.y + edgeHandleLen / 2f), strokeWidth = edgeHandleWidth)
             }
         }
         if (errorMsg != null) {
