@@ -547,17 +547,20 @@ private fun CropBody(
                 var newCenterX = focalBmpX + (maxWidthPx / 2f - curCentroidScreen.x) / newScale
                 var newCenterY = focalBmpY + (maxHeightPx / 2f - curCentroidScreen.y) / newScale
 
-                // 사진을 이 스케일로 그렸을 때 뷰포트 가로/세로를 완전히 덮으려면 중심점이 있어야
-                // 할 범위. 이 범위 밖으로 나가면 사진 가장자리 너머의 빈 배경이 보이게 되므로,
-                // 팬/줌 결과를 이 범위 안으로 고정해 사진이 뷰포트를 항상 채우도록 한다.
-                val halfViewportBmpW = maxWidthPx / (2f * newScale)
-                val halfViewportBmpH = maxHeightPx / (2f * newScale)
-                newCenterX = if (halfViewportBmpW <= bitmap.width - halfViewportBmpW) {
-                    newCenterX.coerceIn(halfViewportBmpW, bitmap.width - halfViewportBmpW)
-                } else bitmap.width / 2f
-                newCenterY = if (halfViewportBmpH <= bitmap.height - halfViewportBmpH) {
-                    newCenterY.coerceIn(halfViewportBmpH, bitmap.height - halfViewportBmpH)
-                } else bitmap.height / 2f
+                // 사진을 이 스케일로 그렸을 때 "크롭 박스" 화면 영역(screenLeft~Right, Top~Bottom)을
+                // 완전히 덮으려면 중심점이 있어야 할 범위 — 뷰포트 전체가 아니라 박스 기준이다.
+                // 박스 바깥의 빈 배경은 원래 어둡게 칠해지는 영역이라 사진이 안 닿아도 상관없고,
+                // 박스가 세로로 길쭉한 등 뷰포트를 다 채우지 못하는 비율이어도 팬/줌이 막히지 않는다.
+                val minCenterX = (maxWidthPx / 2f - screenLeft) / newScale
+                val maxCenterX = bitmap.width + (maxWidthPx / 2f - screenRight) / newScale
+                val minCenterY = (maxHeightPx / 2f - screenTop) / newScale
+                val maxCenterY = bitmap.height + (maxHeightPx / 2f - screenBottom) / newScale
+                newCenterX = if (minCenterX <= maxCenterX) {
+                    newCenterX.coerceIn(minCenterX, maxCenterX)
+                } else (minCenterX + maxCenterX) / 2f
+                newCenterY = if (minCenterY <= maxCenterY) {
+                    newCenterY.coerceIn(minCenterY, maxCenterY)
+                } else (minCenterY + maxCenterY) / 2f
 
                 val newViewRect = ComposeRect(
                     newCenterX - newW / 2f, newCenterY - newH / 2f,
