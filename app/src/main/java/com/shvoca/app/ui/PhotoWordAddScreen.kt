@@ -4,9 +4,11 @@ import android.Manifest
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.graphics.Rect
 import android.net.Uri
 import android.util.Base64
+import androidx.exifinterface.media.ExifInterface
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -84,6 +86,26 @@ private fun createImageUri(context: Context): Uri {
     val dir = File(context.cacheDir, "images").also { it.mkdirs() }
     val file = File(dir, "photo_${System.currentTimeMillis()}.jpg")
     return FileProvider.getUriForFile(context, "com.shvoca.app.fileprovider", file)
+}
+
+// 카메라로 찍은 사진은 EXIF에 회전 정보만 담고 픽셀 자체는 센서 방향 그대로인 경우가 많아,
+// BitmapFactory로 그냥 디코드하면 자르기 화면에서 사진이 돌아간 채로 보인다. EXIF 태그를
+// 읽어 실제 픽셀을 회전시켜서 눈에 보이는 그대로의 비트맵을 돌려준다.
+private fun loadBitmapWithExifOrientation(context: Context, uri: Uri): Bitmap? {
+    val bitmap = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+        ?: return null
+    val orientation = context.contentResolver.openInputStream(uri)?.use { stream ->
+        ExifInterface(stream).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+    } ?: ExifInterface.ORIENTATION_NORMAL
+    val degrees = when (orientation) {
+        ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+        ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+        ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+        else -> 0f
+    }
+    if (degrees == 0f) return bitmap
+    val matrix = Matrix().apply { postRotate(degrees) }
+    return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
 }
 
 // 업로드 용량/Gemini 이미지 토큰을 줄이기 위해 긴 변 기준으로 축소한다. 단어장 사진은
@@ -168,7 +190,7 @@ fun PhotoWordAddContent(
         isLoading = true
         scope.launch {
             val bitmap = withContext(Dispatchers.IO) {
-                context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+                loadBitmapWithExifOrientation(context, uri)
             }
             if (bitmap == null) {
                 errorMsg = "사진을 불러오지 못했습니다."
@@ -256,11 +278,12 @@ private fun LoadingPhase(message: String = "단어 인식 중...") {
     }
 }
 
-private enum class CropDragMode { NONE, MOVE, TL, TR, BL, BR }
+private enum class CropDragMode { NONE, MOVE, TL, TR, BL, BR, TOP, BOTTOM, LEFT, RIGHT }
 private const val MIN_CROP_SIZE_PX = 120
 
 // 드래그 한 번(dx, dy, 비트맵 픽셀 단위)을 모드에 맞게 cropRect에 반영한다. 코너를 끌면 그
-// 코너만, 안쪽을 끌면 전체를 이동시키고, 항상 최소 크기·이미지 경계 안으로 clamp한다.
+// 코너만, 변의 중앙을 끌면 그 변만(수평 또는 수직으로만), 안쪽을 끌면 전체를 이동시키고,
+// 항상 최소 크기·이미지 경계 안으로 clamp한다.
 private fun applyCropDrag(rect: Rect, mode: CropDragMode, dx: Float, dy: Float, maxW: Int, maxH: Int): Rect =
     when (mode) {
         CropDragMode.MOVE -> {
@@ -291,6 +314,24 @@ private fun applyCropDrag(rect: Rect, mode: CropDragMode, dx: Float, dy: Float, 
             rect.top,
             (rect.right + dx).toInt().coerceIn(minOf(maxW, rect.left + MIN_CROP_SIZE_PX), maxW),
             (rect.bottom + dy).toInt().coerceIn(minOf(maxH, rect.top + MIN_CROP_SIZE_PX), maxH)
+        )
+        CropDragMode.TOP -> Rect(
+            rect.left,
+            (rect.top + dy).toInt().coerceIn(0, maxOf(0, rect.bottom - MIN_CROP_SIZE_PX)),
+            rect.right, rect.bottom
+        )
+        CropDragMode.BOTTOM -> Rect(
+            rect.left, rect.top, rect.right,
+            (rect.bottom + dy).toInt().coerceIn(minOf(maxH, rect.top + MIN_CROP_SIZE_PX), maxH)
+        )
+        CropDragMode.LEFT -> Rect(
+            (rect.left + dx).toInt().coerceIn(0, maxOf(0, rect.right - MIN_CROP_SIZE_PX)),
+            rect.top, rect.right, rect.bottom
+        )
+        CropDragMode.RIGHT -> Rect(
+            rect.left, rect.top,
+            (rect.right + dx).toInt().coerceIn(minOf(maxW, rect.left + MIN_CROP_SIZE_PX), maxW),
+            rect.bottom
         )
         CropDragMode.NONE -> rect
     }
@@ -410,22 +451,31 @@ private fun cropModeAt(
     scale: Float,
     offsetX: Float,
     offsetY: Float,
-    handleRadiusPx: Float
+    handleRadiusPx: Float,
+    cornerRadiusPx: Float = handleRadiusPx
 ): CropDragMode {
     fun toScreen(x: Int, y: Int) = Offset(offsetX + x * scale, offsetY + y * scale)
     val tl = toScreen(rect.left, rect.top)
     val tr = toScreen(rect.right, rect.top)
     val bl = toScreen(rect.left, rect.bottom)
     val br = toScreen(rect.right, rect.bottom)
-    fun near(a: Offset, b: Offset): Boolean {
+    val topMid = Offset((tl.x + tr.x) / 2f, tl.y)
+    val bottomMid = Offset((bl.x + br.x) / 2f, bl.y)
+    val leftMid = Offset(tl.x, (tl.y + bl.y) / 2f)
+    val rightMid = Offset(tr.x, (tr.y + br.y) / 2f)
+    fun near(a: Offset, b: Offset, radius: Float): Boolean {
         val dx = a.x - b.x; val dy = a.y - b.y
-        return dx * dx + dy * dy <= handleRadiusPx * handleRadiusPx
+        return dx * dx + dy * dy <= radius * radius
     }
     return when {
-        near(point, tl) -> CropDragMode.TL
-        near(point, tr) -> CropDragMode.TR
-        near(point, bl) -> CropDragMode.BL
-        near(point, br) -> CropDragMode.BR
+        near(point, tl, cornerRadiusPx) -> CropDragMode.TL
+        near(point, tr, cornerRadiusPx) -> CropDragMode.TR
+        near(point, bl, cornerRadiusPx) -> CropDragMode.BL
+        near(point, br, cornerRadiusPx) -> CropDragMode.BR
+        near(point, topMid, handleRadiusPx) -> CropDragMode.TOP
+        near(point, bottomMid, handleRadiusPx) -> CropDragMode.BOTTOM
+        near(point, leftMid, handleRadiusPx) -> CropDragMode.LEFT
+        near(point, rightMid, handleRadiusPx) -> CropDragMode.RIGHT
         point.x in tl.x..br.x && point.y in tl.y..br.y -> CropDragMode.MOVE
         else -> CropDragMode.NONE
     }
@@ -482,6 +532,7 @@ private fun CropBody(
             val maxWidthPx  = with(density) { maxWidth.toPx() }
             val maxHeightPx = with(density) { maxHeight.toPx() }
             val handleRadiusPx = with(density) { 20.dp.toPx() }
+            val cornerRadiusPx = with(density) { 32.dp.toPx() }
             val (scale, offsetX, offsetY) = computeCropTransform(viewRect.value, maxWidthPx, maxHeightPx)
 
             Canvas(
@@ -493,7 +544,7 @@ private fun CropBody(
                             onDragStart = { start ->
                                 pendingSnapJob?.cancel()
                                 val (s, ox, oy) = computeCropTransform(viewRect.value, maxWidthPx, maxHeightPx)
-                                mode = cropModeAt(start, cropRect, s, ox, oy, handleRadiusPx)
+                                mode = cropModeAt(start, cropRect, s, ox, oy, handleRadiusPx, cornerRadiusPx)
                             },
                             onDragEnd = {
                                 if (mode != CropDragMode.NONE) scheduleZoomInToFit(cropRect)
@@ -534,6 +585,18 @@ private fun CropBody(
                 )
                 listOf(cropTopLeft, Offset(cropBottomRight.x, cropTopLeft.y), Offset(cropTopLeft.x, cropBottomRight.y), cropBottomRight)
                     .forEach { corner -> drawCircle(color = Gold, radius = 6.dp.toPx(), center = corner) }
+
+                // 변의 중앙에도 수평/수직 전용 크기 조절이 가능함을 보여주는 작은 막대 핸들을 그린다.
+                val edgeHandleLen = 16.dp.toPx()
+                val edgeHandleWidth = 4.dp.toPx()
+                val topMid = Offset((cropTopLeft.x + cropBottomRight.x) / 2f, cropTopLeft.y)
+                val bottomMid = Offset((cropTopLeft.x + cropBottomRight.x) / 2f, cropBottomRight.y)
+                val leftMid = Offset(cropTopLeft.x, (cropTopLeft.y + cropBottomRight.y) / 2f)
+                val rightMid = Offset(cropBottomRight.x, (cropTopLeft.y + cropBottomRight.y) / 2f)
+                drawLine(Gold, Offset(topMid.x - edgeHandleLen / 2f, topMid.y), Offset(topMid.x + edgeHandleLen / 2f, topMid.y), strokeWidth = edgeHandleWidth)
+                drawLine(Gold, Offset(bottomMid.x - edgeHandleLen / 2f, bottomMid.y), Offset(bottomMid.x + edgeHandleLen / 2f, bottomMid.y), strokeWidth = edgeHandleWidth)
+                drawLine(Gold, Offset(leftMid.x, leftMid.y - edgeHandleLen / 2f), Offset(leftMid.x, leftMid.y + edgeHandleLen / 2f), strokeWidth = edgeHandleWidth)
+                drawLine(Gold, Offset(rightMid.x, rightMid.y - edgeHandleLen / 2f), Offset(rightMid.x, rightMid.y + edgeHandleLen / 2f), strokeWidth = edgeHandleWidth)
             }
         }
         if (errorMsg != null) {
