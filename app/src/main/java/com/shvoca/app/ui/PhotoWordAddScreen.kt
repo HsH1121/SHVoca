@@ -4,9 +4,11 @@ import android.Manifest
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.graphics.Rect
 import android.net.Uri
 import android.util.Base64
+import androidx.exifinterface.media.ExifInterface
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -17,7 +19,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -41,7 +44,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -60,6 +65,7 @@ import com.shvoca.app.ui.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -84,6 +90,26 @@ private fun createImageUri(context: Context): Uri {
     val dir = File(context.cacheDir, "images").also { it.mkdirs() }
     val file = File(dir, "photo_${System.currentTimeMillis()}.jpg")
     return FileProvider.getUriForFile(context, "com.shvoca.app.fileprovider", file)
+}
+
+// 카메라로 찍은 사진은 EXIF에 회전 정보만 담고 픽셀 자체는 센서 방향 그대로인 경우가 많아,
+// BitmapFactory로 그냥 디코드하면 자르기 화면에서 사진이 돌아간 채로 보인다. EXIF 태그를
+// 읽어 실제 픽셀을 회전시켜서 눈에 보이는 그대로의 비트맵을 돌려준다.
+private fun loadBitmapWithExifOrientation(context: Context, uri: Uri): Bitmap? {
+    val bitmap = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+        ?: return null
+    val orientation = context.contentResolver.openInputStream(uri)?.use { stream ->
+        ExifInterface(stream).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+    } ?: ExifInterface.ORIENTATION_NORMAL
+    val degrees = when (orientation) {
+        ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+        ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+        ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+        else -> 0f
+    }
+    if (degrees == 0f) return bitmap
+    val matrix = Matrix().apply { postRotate(degrees) }
+    return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
 }
 
 // 업로드 용량/Gemini 이미지 토큰을 줄이기 위해 긴 변 기준으로 축소한다. 단어장 사진은
@@ -168,7 +194,7 @@ fun PhotoWordAddContent(
         isLoading = true
         scope.launch {
             val bitmap = withContext(Dispatchers.IO) {
-                context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+                loadBitmapWithExifOrientation(context, uri)
             }
             if (bitmap == null) {
                 errorMsg = "사진을 불러오지 못했습니다."
@@ -410,24 +436,23 @@ private fun cropModeAt(
     scale: Float,
     offsetX: Float,
     offsetY: Float,
-    handleRadiusPx: Float
+    cornerRadiusPx: Float
 ): CropDragMode {
     fun toScreen(x: Int, y: Int) = Offset(offsetX + x * scale, offsetY + y * scale)
     val tl = toScreen(rect.left, rect.top)
     val tr = toScreen(rect.right, rect.top)
     val bl = toScreen(rect.left, rect.bottom)
     val br = toScreen(rect.right, rect.bottom)
-    fun near(a: Offset, b: Offset): Boolean {
+    fun near(a: Offset, b: Offset, radius: Float): Boolean {
         val dx = a.x - b.x; val dy = a.y - b.y
-        return dx * dx + dy * dy <= handleRadiusPx * handleRadiusPx
+        return dx * dx + dy * dy <= radius * radius
     }
     return when {
-        near(point, tl) -> CropDragMode.TL
-        near(point, tr) -> CropDragMode.TR
-        near(point, bl) -> CropDragMode.BL
-        near(point, br) -> CropDragMode.BR
-        point.x in tl.x..br.x && point.y in tl.y..br.y -> CropDragMode.MOVE
-        else -> CropDragMode.NONE
+        near(point, tl, cornerRadiusPx) -> CropDragMode.TL
+        near(point, tr, cornerRadiusPx) -> CropDragMode.TR
+        near(point, bl, cornerRadiusPx) -> CropDragMode.BL
+        near(point, br, cornerRadiusPx) -> CropDragMode.BR
+        else -> CropDragMode.MOVE
     }
 }
 
@@ -453,6 +478,13 @@ private fun CropBody(
         )
     }
     var pendingSnapJob by remember { mutableStateOf<Job?>(null) }
+
+    // 화면이 좁아서 손가락이 화면 가장자리에 닿으면 더 이상 드래그로는 crop 영역을 키울 수
+    // 없다. 그래서 핸들을 잡은 채 화면 가장자리 부근에 손가락을 대고 있으면, 움직이지 않아도
+    // 그 방향으로 계속 영역이 커지도록(동시에 뷰도 계속 줌아웃되도록) 아래 dragMode/pointerPos를
+    // 별도의 프레임 루프가 폴링한다.
+    var dragMode by remember { mutableStateOf(CropDragMode.NONE) }
+    var pointerPos by remember { mutableStateOf(Offset.Zero) }
 
     fun growViewToFit(rect: Rect) {
         pendingSnapJob?.cancel()
@@ -481,41 +513,181 @@ private fun CropBody(
         ) {
             val maxWidthPx  = with(density) { maxWidth.toPx() }
             val maxHeightPx = with(density) { maxHeight.toPx() }
-            val handleRadiusPx = with(density) { 20.dp.toPx() }
+            val cornerRadiusPx = with(density) { 10.dp.toPx() }
             val (scale, offsetX, offsetY) = computeCropTransform(viewRect.value, maxWidthPx, maxHeightPx)
+
+            val edgeMarginPx = with(density) { 36.dp.toPx() }
+            val autoExpandStepPx = with(density) { (500 * 0.7f).dp.toPx() } * (16f / 1000f)
+
+            // 크롭 박스는 화면에 고정한 채, 사진(뷰) 쪽을 손가락 방향으로 옮기거나 확대/축소한다.
+            // prevCentroidScreen이 가리키던 비트맵 좌표(focal point)가 curCentroidScreen 위치로
+            // 오도록 viewRect를 다시 계산하고, cropRect는 "박스의 화면상 위치가 그대로 유지되도록"
+            // 옛 화면 좌표를 새 변환의 역변환으로 풀어서 구한다. 손가락 하나(zoomFactor=1)면 순수
+            // 이동, 두 손가락이면 그 중심점 기준 핀치 확대/축소가 된다.
+            fun applyPanZoom(prevCentroidScreen: Offset, curCentroidScreen: Offset, rawZoomFactor: Float) {
+                pendingSnapJob?.cancel()
+                val v = viewRect.value
+                val (oldScale, oldOx, oldOy) = computeCropTransform(v, maxWidthPx, maxHeightPx)
+
+                val screenLeft = oldOx + cropRect.left * oldScale
+                val screenTop = oldOy + cropRect.top * oldScale
+                val screenRight = oldOx + cropRect.right * oldScale
+                val screenBottom = oldOy + cropRect.bottom * oldScale
+
+                val focalBmpX = (prevCentroidScreen.x - oldOx) / oldScale
+                val focalBmpY = (prevCentroidScreen.y - oldOy) / oldScale
+
+                val minZoom = maxOf(v.width / bitmap.width.toFloat(), v.height / bitmap.height.toFloat())
+                val maxZoom = minOf(v.width / MIN_CROP_SIZE_PX.toFloat(), v.height / MIN_CROP_SIZE_PX.toFloat())
+                val z = rawZoomFactor.coerceIn(minOf(minZoom, maxZoom), maxOf(minZoom, maxZoom))
+
+                val newScale = oldScale * z
+                val newW = v.width / z
+                val newH = v.height / z
+                var newCenterX = focalBmpX + (maxWidthPx / 2f - curCentroidScreen.x) / newScale
+                var newCenterY = focalBmpY + (maxHeightPx / 2f - curCentroidScreen.y) / newScale
+
+                // 사진을 이 스케일로 그렸을 때 "크롭 박스" 화면 영역(screenLeft~Right, Top~Bottom)을
+                // 완전히 덮으려면 중심점이 있어야 할 범위 — 뷰포트 전체가 아니라 박스 기준이다.
+                // 박스 바깥의 빈 배경은 원래 어둡게 칠해지는 영역이라 사진이 안 닿아도 상관없고,
+                // 박스가 세로로 길쭉한 등 뷰포트를 다 채우지 못하는 비율이어도 팬/줌이 막히지 않는다.
+                val minCenterX = (maxWidthPx / 2f - screenLeft) / newScale
+                val maxCenterX = bitmap.width + (maxWidthPx / 2f - screenRight) / newScale
+                val minCenterY = (maxHeightPx / 2f - screenTop) / newScale
+                val maxCenterY = bitmap.height + (maxHeightPx / 2f - screenBottom) / newScale
+                newCenterX = if (minCenterX <= maxCenterX) {
+                    newCenterX.coerceIn(minCenterX, maxCenterX)
+                } else (minCenterX + maxCenterX) / 2f
+                newCenterY = if (minCenterY <= maxCenterY) {
+                    newCenterY.coerceIn(minCenterY, maxCenterY)
+                } else (minCenterY + maxCenterY) / 2f
+
+                val newViewRect = ComposeRect(
+                    newCenterX - newW / 2f, newCenterY - newH / 2f,
+                    newCenterX + newW / 2f, newCenterY + newH / 2f
+                )
+
+                val (finalScale, finalOx, finalOy) = computeCropTransform(newViewRect, maxWidthPx, maxHeightPx)
+                var newCropLeft = (screenLeft - finalOx) / finalScale
+                var newCropTop = (screenTop - finalOy) / finalScale
+                val newCropW = ((screenRight - finalOx) / finalScale - newCropLeft)
+                    .coerceIn(MIN_CROP_SIZE_PX.toFloat(), bitmap.width.toFloat())
+                val newCropH = ((screenBottom - finalOy) / finalScale - newCropTop)
+                    .coerceIn(MIN_CROP_SIZE_PX.toFloat(), bitmap.height.toFloat())
+                newCropLeft = newCropLeft.coerceIn(0f, (bitmap.width - newCropW).coerceAtLeast(0f))
+                newCropTop = newCropTop.coerceIn(0f, (bitmap.height - newCropH).coerceAtLeast(0f))
+
+                cropRect = Rect(
+                    newCropLeft.roundToInt(), newCropTop.roundToInt(),
+                    (newCropLeft + newCropW).roundToInt(), (newCropTop + newCropH).roundToInt()
+                )
+                scope.launch { viewRect.snapTo(newViewRect) }
+            }
+
+            LaunchedEffect(bitmap) {
+                while (isActive) {
+                    delay(16)
+                    val mode = dragMode
+                    if (mode == CropDragMode.NONE || mode == CropDragMode.MOVE) continue
+                    val pos = pointerPos
+                    val nearLeft = pos.x <= edgeMarginPx
+                    val nearRight = pos.x >= maxWidthPx - edgeMarginPx
+                    val nearTop = pos.y <= edgeMarginPx
+                    val nearBottom = pos.y >= maxHeightPx - edgeMarginPx
+                    var dxScreen = 0f
+                    var dyScreen = 0f
+                    when (mode) {
+                        CropDragMode.TL -> {
+                            if (nearLeft) dxScreen -= autoExpandStepPx
+                            if (nearTop) dyScreen -= autoExpandStepPx
+                        }
+                        CropDragMode.TR -> {
+                            if (nearRight) dxScreen += autoExpandStepPx
+                            if (nearTop) dyScreen -= autoExpandStepPx
+                        }
+                        CropDragMode.BL -> {
+                            if (nearLeft) dxScreen -= autoExpandStepPx
+                            if (nearBottom) dyScreen += autoExpandStepPx
+                        }
+                        CropDragMode.BR -> {
+                            if (nearRight) dxScreen += autoExpandStepPx
+                            if (nearBottom) dyScreen += autoExpandStepPx
+                        }
+                        else -> {}
+                    }
+                    if (dxScreen == 0f && dyScreen == 0f) continue
+                    val (s, _, _) = computeCropTransform(viewRect.value, maxWidthPx, maxHeightPx)
+                    cropRect = applyCropDrag(cropRect, mode, dxScreen / s, dyScreen / s, bitmap.width, bitmap.height)
+                    growViewToFit(cropRect)
+                }
+            }
 
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
                     .pointerInput(bitmap) {
-                        var mode = CropDragMode.NONE
-                        detectDragGestures(
-                            onDragStart = { start ->
-                                pendingSnapJob?.cancel()
-                                val (s, ox, oy) = computeCropTransform(viewRect.value, maxWidthPx, maxHeightPx)
-                                mode = cropModeAt(start, cropRect, s, ox, oy, handleRadiusPx)
-                            },
-                            onDragEnd = {
-                                if (mode != CropDragMode.NONE) scheduleZoomInToFit(cropRect)
-                                mode = CropDragMode.NONE
-                            },
-                            onDragCancel = { mode = CropDragMode.NONE }
-                        ) { change, dragAmount ->
-                            if (mode == CropDragMode.NONE) return@detectDragGestures
-                            change.consume()
-                            val (s, _, _) = computeCropTransform(viewRect.value, maxWidthPx, maxHeightPx)
-                            val dxBmp = dragAmount.x / s
-                            val dyBmp = dragAmount.y / s
-                            cropRect = applyCropDrag(cropRect, mode, dxBmp, dyBmp, bitmap.width, bitmap.height)
-                            growViewToFit(cropRect)
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            pendingSnapJob?.cancel()
+                            val (s0, ox0, oy0) = computeCropTransform(viewRect.value, maxWidthPx, maxHeightPx)
+                            val mode = cropModeAt(down.position, cropRect, s0, ox0, oy0, cornerRadiusPx)
+                            dragMode = mode
+                            pointerPos = down.position
+                            down.consume()
+
+                            if (mode != CropDragMode.MOVE) {
+                                // 코너 리사이즈: 잡은 손가락 하나만 추적한다.
+                                val pointerId = down.id
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                                    if (!change.pressed) break
+                                    val delta = change.positionChange()
+                                    if (delta != Offset.Zero) {
+                                        change.consume()
+                                        pointerPos = change.position
+                                        val (s, _, _) = computeCropTransform(viewRect.value, maxWidthPx, maxHeightPx)
+                                        cropRect = applyCropDrag(cropRect, mode, delta.x / s, delta.y / s, bitmap.width, bitmap.height)
+                                        growViewToFit(cropRect)
+                                    }
+                                }
+                            } else {
+                                // 배경(사진) 팬 + 핀치 확대·축소: 눌린 손가락들의 중심점과 퍼짐 정도
+                                // 변화를 매 프레임 반영한다. 손가락이 하나면 순수 이동이 된다.
+                                var prevCentroid = down.position
+                                var prevSpread = 0f
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val pressed = event.changes.filter { it.pressed }
+                                    if (pressed.isEmpty()) break
+                                    pressed.forEach { it.consume() }
+                                    val centroid = pressed.fold(Offset.Zero) { acc, c -> acc + c.position } / pressed.size.toFloat()
+                                    val spread = if (pressed.size >= 2) {
+                                        pressed.fold(0f) { acc, c -> acc + (c.position - centroid).getDistance() } / pressed.size
+                                    } else 0f
+                                    val zoomFactor = if (prevSpread > 0f && spread > 0f) spread / prevSpread else 1f
+                                    pointerPos = centroid
+                                    applyPanZoom(prevCentroid, centroid, zoomFactor)
+                                    prevCentroid = centroid
+                                    if (spread > 0f) prevSpread = spread
+                                }
+                            }
+
+                            if (dragMode != CropDragMode.NONE) scheduleZoomInToFit(cropRect)
+                            dragMode = CropDragMode.NONE
                         }
                     }
             ) {
-                drawImage(
-                    image = bitmap.asImageBitmap(),
-                    dstOffset = IntOffset(offsetX.roundToInt(), offsetY.roundToInt()),
-                    dstSize = IntSize((bitmap.width * scale).roundToInt(), (bitmap.height * scale).roundToInt())
-                )
+                // 사진만 캔버스 영역 안으로 잘라 그린다 — 크롭 박스(어둡게 칠한 바깥 영역, 테두리,
+                // 모서리 핸들)는 이 clip 밖이라, 사진을 당기거나 확대해도 헤더 쪽을 침범하지 않으면서
+                // 크롭 박스 자체는 캔버스 경계에서 잘리지 않고 배경 영역 위로 그대로 그려진다.
+                clipRect {
+                    drawImage(
+                        image = bitmap.asImageBitmap(),
+                        dstOffset = IntOffset(offsetX.roundToInt(), offsetY.roundToInt()),
+                        dstSize = IntSize((bitmap.width * scale).roundToInt(), (bitmap.height * scale).roundToInt())
+                    )
+                }
 
                 fun toScreen(x: Int, y: Int) = Offset(offsetX + x * scale, offsetY + y * scale)
                 val cropTopLeft = toScreen(cropRect.left, cropRect.top)
