@@ -511,7 +511,7 @@ private fun CropBody(
         ) {
             val maxWidthPx  = with(density) { maxWidth.toPx() }
             val maxHeightPx = with(density) { maxHeight.toPx() }
-            val cornerRadiusPx = with(density) { (32 * 0.7f).dp.toPx() }
+            val cornerRadiusPx = with(density) { 22.dp.toPx() }
             val (scale, offsetX, offsetY) = computeCropTransform(viewRect.value, maxWidthPx, maxHeightPx)
 
             val edgeMarginPx = with(density) { 36.dp.toPx() }
