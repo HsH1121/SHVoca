@@ -112,18 +112,20 @@ fun VocabCardScreen(language: String, startIndex: Int = 0, shuffled: Boolean = f
         backPos = pos
     }
 
-    LaunchedEffect(autoPlay, pos, intervalIndex, speedIndex) {
+    // 배속/간격 변경 시 재생 중인 음성을 끊고 처음부터 다시 읽지 않도록, 이 이펙트는
+    // intervalIndex/speedIndex가 바뀌어도 재시작되지 않는다. 대신 매 호출 시점에 최신 값을
+    // 읽어서 다음 발화/대기부터 바로 반영한다. 배속은 setSpeed()가 재생 중인 오디오에도
+    // 즉시 적용해 준다.
+    LaunchedEffect(autoPlay, pos) {
         if (!autoPlay) return@LaunchedEffect
         if (baseWords.isEmpty() || indexOrder.isEmpty() || pos !in indexOrder.indices) return@LaunchedEffect
         val word = baseWords[indexOrder[pos]]
-        val d = (intervalValues[intervalIndex] * 1000).toLong()
-        val rate = speedValues[speedIndex]
 
-        tts?.speakWordAndAwaitDone(word.word, word.reading, languageType, rate)
-        delay(d)
+        tts?.speakWordAndAwaitDone(word.word, word.reading, languageType, speedValues[speedIndex])
+        delay((intervalValues[intervalIndex] * 1000).toLong())
         flipped = true
-        tts?.speakMeaningAndAwaitDone(word.meaning, rate)
-        delay(d)
+        tts?.speakMeaningAndAwaitDone(word.meaning, speedValues[speedIndex])
+        delay((intervalValues[intervalIndex] * 1000).toLong())
         if (pos < indexOrder.size - 1) {
             moveDirection = 1
             pendingFlip = true
@@ -133,6 +135,11 @@ fun VocabCardScreen(language: String, startIndex: Int = 0, shuffled: Boolean = f
             autoPlay = false
             flipped = false
         }
+    }
+
+    // 배속 슬라이더를 바꾸면, 지금 재생 중인 음성이 있어도 멈추지 않고 그 자리에서 바로 속도만 바뀐다.
+    LaunchedEffect(tts, speedIndex) {
+        tts?.setSpeed(speedValues[speedIndex])
     }
 
     if (baseWords.isEmpty() || indexOrder.isEmpty()) return

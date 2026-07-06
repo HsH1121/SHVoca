@@ -1,5 +1,10 @@
 package com.shvoca.app.tts
 
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
+import android.media.PlaybackParams
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import androidx.compose.runtime.Composable
@@ -10,9 +15,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.Locale
 import kotlin.coroutines.resume
+import kotlin.math.min
 
 private fun localeFor(languageType: String): Locale = when (languageType) {
     "영어"   -> Locale.US
@@ -33,9 +47,63 @@ private fun pronounceableWord(word: String, reading: String?, languageType: Stri
     }
 }
 
-class VocabTts(private val engine: TextToSpeech) {
+private class WavAudio(
+    val pcm: ByteArray,
+    val sampleRate: Int,
+    val channelCount: Int,
+    val bitsPerSample: Int
+)
+
+// TextToSpeech#synthesizeToFile가 만든 WAV에서 PCM 데이터와 포맷을 추출한다.
+// (엔진마다 fmt 청크 뒤에 추가 청크가 붙을 수 있어 고정 44바이트 헤더를 가정하지 않고 청크를 순회한다.)
+private fun parseWav(bytes: ByteArray): WavAudio? {
+    if (bytes.size < 12) return null
+    fun u32(off: Int) = (bytes[off].toInt() and 0xFF) or ((bytes[off + 1].toInt() and 0xFF) shl 8) or
+        ((bytes[off + 2].toInt() and 0xFF) shl 16) or ((bytes[off + 3].toInt() and 0xFF) shl 24)
+    fun u16(off: Int) = (bytes[off].toInt() and 0xFF) or ((bytes[off + 1].toInt() and 0xFF) shl 8)
+
+    if (String(bytes, 0, 4, Charsets.US_ASCII) != "RIFF" || String(bytes, 8, 4, Charsets.US_ASCII) != "WAVE") return null
+
+    var offset = 12
+    var sampleRate = 0
+    var channelCount = 0
+    var bitsPerSample = 0
+    var dataOffset = -1
+    var dataSize = 0
+
+    while (offset + 8 <= bytes.size) {
+        val chunkId = String(bytes, offset, 4, Charsets.US_ASCII)
+        val chunkSize = u32(offset + 4)
+        val chunkDataStart = offset + 8
+        if (chunkDataStart + chunkSize > bytes.size) break
+        when (chunkId) {
+            "fmt " -> {
+                channelCount = u16(chunkDataStart + 2)
+                sampleRate = u32(chunkDataStart + 4)
+                bitsPerSample = u16(chunkDataStart + 14)
+            }
+            "data" -> {
+                dataOffset = chunkDataStart
+                dataSize = chunkSize
+            }
+        }
+        offset = chunkDataStart + chunkSize + (chunkSize and 1)
+    }
+
+    if (dataOffset < 0 || sampleRate == 0 || channelCount == 0 || bitsPerSample == 0) return null
+    val end = min(dataOffset + dataSize, bytes.size)
+    return WavAudio(bytes.copyOfRange(dataOffset, end), sampleRate, channelCount, bitsPerSample)
+}
+
+class VocabTts(private val context: Context, private val engine: TextToSpeech) {
     private var utteranceSeq = 0
     private val waiters = mutableMapOf<String, CancellableContinuation<Unit>>()
+    private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+
+    // 합성은 항상 기본 속도로 하고, 실제 배속은 AudioTrack 재생 단계에서만 적용한다.
+    // 이렇게 하면 재생 도중에도 이미 만들어진 오디오의 재생 속도를 즉시 바꿀 수 있다.
+    @Volatile private var currentSpeed = 1.0f
+    @Volatile private var activeTrack: AudioTrack? = null
 
     init {
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
@@ -51,53 +119,119 @@ class VocabTts(private val engine: TextToSpeech) {
         if (cont.isActive) cont.resume(Unit)
     }
 
+    // 현재 재생 중인 음성이 있다면 그 자리에서 즉시 배속을 반영한다.
+    fun setSpeed(rate: Float) {
+        currentSpeed = rate
+        activeTrack?.let {
+            try {
+                it.playbackParams = PlaybackParams().setSpeed(rate).setPitch(1f)
+            } catch (_: IllegalStateException) {
+                // 트랙이 막 release된 직후일 수 있음 — 다음 발화부터 반영됨
+            }
+        }
+    }
+
     fun speakWord(word: String, reading: String?, languageType: String, rate: Float) {
-        speak(pronounceableWord(word, reading, languageType), localeFor(languageType), rate)
+        setSpeed(rate)
+        scope.launch { speakAndAwait(pronounceableWord(word, reading, languageType), localeFor(languageType)) }
     }
 
     fun speakMeaning(meaning: String, rate: Float) {
-        speak(meaning, Locale.KOREAN, rate)
+        setSpeed(rate)
+        scope.launch { speakAndAwait(meaning, Locale.KOREAN) }
     }
 
     // 자동 재생 간격을 음성 출력이 완전히 끝난 시점부터 세기 위해 재생 완료까지 대기한다.
     suspend fun speakWordAndAwaitDone(word: String, reading: String?, languageType: String, rate: Float) {
-        speakAndAwait(pronounceableWord(word, reading, languageType), localeFor(languageType), rate)
+        setSpeed(rate)
+        speakAndAwait(pronounceableWord(word, reading, languageType), localeFor(languageType))
     }
 
     suspend fun speakMeaningAndAwaitDone(meaning: String, rate: Float) {
-        speakAndAwait(meaning, Locale.KOREAN, rate)
+        setSpeed(rate)
+        speakAndAwait(meaning, Locale.KOREAN)
     }
 
     fun stop() {
         waiters.keys.toList().forEach { resumeWaiter(it) }
         engine.stop()
+        activeTrack?.let {
+            try { it.stop() } catch (_: IllegalStateException) {}
+            it.release()
+        }
+        activeTrack = null
     }
 
-    private fun applyVoiceSettings(locale: Locale, rate: Float): Boolean {
+    fun release() {
+        scope.cancel()
+    }
+
+    private suspend fun speakAndAwait(text: String, locale: Locale) {
+        if (text.isBlank()) return
+        val wav = withContext(Dispatchers.IO) { synthesizeToWav(text, locale) } ?: return
+        withContext(Dispatchers.Default) { playAndAwaitDone(wav) }
+    }
+
+    private suspend fun synthesizeToWav(text: String, locale: Locale): WavAudio? {
         val result = engine.setLanguage(locale)
-        if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) return false
-        engine.setSpeechRate(rate)
-        return true
-    }
+        if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) return null
 
-    private fun speak(text: String, locale: Locale, rate: Float) {
-        if (text.isBlank()) return
-        if (!applyVoiceSettings(locale, rate)) return
-        engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, null)
-    }
-
-    private suspend fun speakAndAwait(text: String, locale: Locale, rate: Float) {
-        if (text.isBlank()) return
-        if (!applyVoiceSettings(locale, rate)) return
-        val utteranceId = "vocab_${utteranceSeq++}"
-        suspendCancellableCoroutine { cont ->
-            waiters[utteranceId] = cont
-            cont.invokeOnCancellation { waiters.remove(utteranceId) }
-            val queued = engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
-            if (queued == TextToSpeech.ERROR) {
-                waiters.remove(utteranceId)
-                if (cont.isActive) cont.resume(Unit)
+        val file = File.createTempFile("vocab_tts_${utteranceSeq++}_", ".wav", context.cacheDir)
+        val utteranceId = file.name
+        try {
+            suspendCancellableCoroutine<Unit> { cont ->
+                waiters[utteranceId] = cont
+                cont.invokeOnCancellation { waiters.remove(utteranceId) }
+                val queued = engine.synthesizeToFile(text, null, file, utteranceId)
+                if (queued == TextToSpeech.ERROR) {
+                    waiters.remove(utteranceId)
+                    if (cont.isActive) cont.resume(Unit)
+                }
             }
+            if (!file.exists() || file.length() == 0L) return null
+            return parseWav(file.readBytes())
+        } finally {
+            file.delete()
+        }
+    }
+
+    private suspend fun playAndAwaitDone(wav: WavAudio) {
+        val channelConfig = if (wav.channelCount == 1) AudioFormat.CHANNEL_OUT_MONO else AudioFormat.CHANNEL_OUT_STEREO
+        val encoding = if (wav.bitsPerSample == 8) AudioFormat.ENCODING_PCM_8BIT else AudioFormat.ENCODING_PCM_16BIT
+        val bytesPerFrame = wav.channelCount * (wav.bitsPerSample / 8)
+        if (bytesPerFrame == 0 || wav.pcm.isEmpty()) return
+        val totalFrames = wav.pcm.size / bytesPerFrame
+
+        val track = AudioTrack.Builder()
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setEncoding(encoding)
+                    .setSampleRate(wav.sampleRate)
+                    .setChannelMask(channelConfig)
+                    .build()
+            )
+            .setBufferSizeInBytes(wav.pcm.size)
+            .setTransferMode(AudioTrack.MODE_STATIC)
+            .build()
+
+        try {
+            track.write(wav.pcm, 0, wav.pcm.size)
+            track.playbackParams = PlaybackParams().setSpeed(currentSpeed).setPitch(1f)
+            activeTrack = track
+            track.play()
+            while (track.playState == AudioTrack.PLAYSTATE_PLAYING && track.playbackHeadPosition < totalFrames) {
+                delay(20)
+            }
+        } finally {
+            if (activeTrack === track) activeTrack = null
+            try { track.stop() } catch (_: IllegalStateException) {}
+            track.release()
         }
     }
 }
@@ -114,6 +248,7 @@ fun rememberVocabTts(): VocabTtsState {
 
     DisposableEffect(Unit) {
         var engine: TextToSpeech? = null
+        var vocabTts: VocabTts? = null
         var fellBack = false
 
         // 기기 기본 TTS 엔진(예: 삼성 TTS)은 일본어/중국어 보이스가 없으면 시스템 언어(한국어)로
@@ -121,7 +256,8 @@ fun rememberVocabTts(): VocabTtsState {
         // 엔진을 우선 사용하고, 기기에 설치돼 있지 않을 때만 기본 엔진으로 폴백한다.
         fun onInit(status: Int) {
             if (status == TextToSpeech.SUCCESS) {
-                tts = VocabTts(engine!!)
+                vocabTts = VocabTts(context.applicationContext, engine!!)
+                tts = vocabTts
                 if (fellBack) usingFallbackEngine = true
             } else if (!fellBack) {
                 fellBack = true
@@ -133,6 +269,7 @@ fun rememberVocabTts(): VocabTtsState {
 
         onDispose {
             tts = null
+            vocabTts?.release()
             engine?.stop()
             engine?.shutdown()
         }
