@@ -7,6 +7,7 @@ import android.media.AudioTrack
 import android.media.PlaybackParams
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.util.Log
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -129,6 +130,10 @@ class VocabTts(private val context: Context, private val engine: TextToSpeech) {
                 it.playbackParams = PlaybackParams().setSpeed(rate).setPitch(1f)
             } catch (_: IllegalStateException) {
                 // 트랙이 막 release된 직후일 수 있음 — 다음 발화부터 반영됨
+            } catch (e: IllegalArgumentException) {
+                // 이 트랙의 샘플레이트에서 "샘플레이트 × 배속"이 기기 한계를 넘으면 setPlaybackParams가
+                // IllegalArgumentException을 던진다. 크래시 대신 무시하고 직전 배속을 유지한다.
+                Log.w("VocabTts", "setPlaybackParams rejected speed=$rate: ${e.message}")
             }
         }
     }
@@ -229,7 +234,12 @@ class VocabTts(private val context: Context, private val engine: TextToSpeech) {
             .build()
 
         try {
-            track.playbackParams = PlaybackParams().setSpeed(currentSpeed).setPitch(1f)
+            try {
+                track.playbackParams = PlaybackParams().setSpeed(currentSpeed).setPitch(1f)
+            } catch (e: IllegalArgumentException) {
+                // 이 트랙에서 지원하지 않는 배속이면 기본 속도(1.0)로 재생한다.
+                Log.w("VocabTts", "initial setPlaybackParams rejected speed=$currentSpeed: ${e.message}")
+            }
             activeTrack = track
             track.play()
             // write는 블로킹이므로(내부 버퍼가 빌 때까지 대기) IO 디스패처에서 호출된다.
