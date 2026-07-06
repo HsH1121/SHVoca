@@ -42,7 +42,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import com.shvoca.app.BuildConfig
 import com.shvoca.app.R
-import com.shvoca.app.data.KanjiDatabase
+import com.shvoca.app.data.VocabDatabase
 import com.shvoca.app.ui.DraftWord
 import com.shvoca.app.ui.theme.*
 import com.google.mlkit.vision.common.InputImage
@@ -64,7 +64,7 @@ import java.net.URL
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-private data class ParsedWord(val kanji: String, val furigana: String, val meaning: String, val variant: String? = null)
+private data class ParsedWord(val word: String, val furigana: String, val meaning: String, val variant: String? = null)
 
 // 원본 사진 위에서 사용자가 손으로 칠한(드래그) 영역과 겹치는지 판정하는 단위 — 줄(Line) 단위로 자른다.
 data class OcrChunk(val text: String, val box: Rect)
@@ -202,12 +202,12 @@ private suspend fun parseWithBackend(languageType: String, ocrText: String): Lis
                     .mapNotNull { furiganaArr?.optString(it)?.takeIf { s -> s.isNotBlank() } }
                     .joinToString("|")
                 ParsedWord(
-                    kanji    = obj.optString("kanji"),
+                    word     = obj.optString("word"),
                     furigana = furigana,
                     meaning  = obj.optString("meaning"),
                     variant  = obj.optString("variant").ifBlank { null }
                 )
-            }.filter { it.kanji.isNotBlank() || it.meaning.isNotBlank() }
+            }.filter { it.word.isNotBlank() || it.meaning.isNotBlank() }
         } catch (e: Exception) {
             emptyList()
         } finally {
@@ -225,8 +225,8 @@ fun LegacyOcrPhotoWordAddContent(
 ) {
     val context = LocalContext.current
     val scope   = rememberCoroutineScope()
-    val db      = remember { KanjiDatabase.getInstance(context.applicationContext) }
-    val book    by db.kanjiDao().getBookByName(language).collectAsState(initial = null)
+    val db      = remember { VocabDatabase.getInstance(context.applicationContext) }
+    val book    by db.vocabDao().getBookByName(language).collectAsState(initial = null)
     val langType = book?.languageType ?: "영어"
 
     var phase       by remember { mutableStateOf<Phase>(Phase.Pick) }
@@ -349,7 +349,7 @@ fun PhotoAreaSelectScreen(
             try {
                 val words = parseWithBackend(languageType, ocrText)
                 if (words.isEmpty()) { errorMsg = "단어를 파싱하지 못했습니다."; isParsing = false; return@launch }
-                onParsed(languageType, words.map { DraftWord(it.kanji, it.furigana, it.meaning, it.variant) })
+                onParsed(languageType, words.map { DraftWord(it.word, it.furigana, it.meaning, it.variant) })
             } catch (e: Exception) {
                 errorMsg = e.message ?: "오류가 발생했습니다."
                 isParsing = false

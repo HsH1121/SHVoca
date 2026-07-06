@@ -12,7 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.shvoca.app.ui.AppGate
 import com.shvoca.app.ui.DraftWord
-import com.shvoca.app.ui.KanjiCardScreen
+import com.shvoca.app.ui.VocabCardScreen
 import com.shvoca.app.ui.LanguageSelectScreen
 import com.shvoca.app.ui.PhotoCropScreen
 import com.shvoca.app.ui.PhotoWordReviewScreen
@@ -73,7 +73,7 @@ class MainActivity : ComponentActivity() {
                                     screen       = Screen.PhotoCrop
                                 },
                             )
-                            Screen.Cards -> KanjiCardScreen(
+                            Screen.Cards -> VocabCardScreen(
                                 language   = language,
                                 startIndex = cardStartIndex,
                                 shuffled   = cardShuffled,

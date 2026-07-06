@@ -30,8 +30,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.shvoca.app.data.KanjiDatabase
-import com.shvoca.app.data.KanjiWord
+import com.shvoca.app.data.VocabDatabase
+import com.shvoca.app.data.VocabWord
 import com.shvoca.app.ui.theme.*
 import kotlinx.coroutines.launch
 
@@ -39,12 +39,12 @@ private enum class TestMode { Write, MC }
 private enum class QType    { MC, Write }
 
 private data class Question(
-    val word: KanjiWord,
+    val word: VocabWord,
     val type: QType,
     val choices: List<String> = emptyList()
 )
 
-private fun makeMC(word: KanjiWord, allWords: List<KanjiWord>): Question {
+private fun makeMC(word: VocabWord, allWords: List<VocabWord>): Question {
     val wrong = allWords.filter { it.id != word.id }
         .shuffled()
         .take(minOf(5, allWords.size - 1))
@@ -52,8 +52,8 @@ private fun makeMC(word: KanjiWord, allWords: List<KanjiWord>): Question {
     return Question(word, QType.MC, (wrong + word.meaning).shuffled())
 }
 
-private fun buildQuestions(words: List<KanjiWord>, mode: TestMode): List<Question> = when (mode) {
-    TestMode.Write -> words.shuffled().map { Question(it, QType.Write) }
+private fun buildQuestions(words: List<VocabWord>, mode: TestMode): List<Question> = when (mode) {
+    TestMode.Write -> words.filter { !it.furigana.isNullOrBlank() }.shuffled().map { Question(it, QType.Write) }
     TestMode.MC    -> words.shuffled().map { makeMC(it, words) }
 }
 
@@ -66,8 +66,8 @@ private val WrongRed     = Color(0xFF5C2A2A)
 fun TestScreen(language: String, onBack: () -> Unit) {
     val context  = LocalContext.current
     val scope    = rememberCoroutineScope()
-    val db       = remember { KanjiDatabase.getInstance(context.applicationContext) }
-    val allWords by db.kanjiDao().getByLanguage(language).collectAsState(initial = emptyList())
+    val db       = remember { VocabDatabase.getInstance(context.applicationContext) }
+    val allWords by db.vocabDao().getByLanguage(language).collectAsState(initial = emptyList())
 
     var bookmarkOnly by remember { mutableStateOf(false) }
     val testWords = remember(allWords, bookmarkOnly) {
@@ -75,10 +75,14 @@ fun TestScreen(language: String, onBack: () -> Unit) {
     }
 
     var selectedMode by remember { mutableStateOf<TestMode?>(null) }
+    // 후리가나 쓰기 모드는 후리가나가 없는 단어로는 채점할 수 없으므로 제외한다.
+    val activeWords = remember(testWords, selectedMode) {
+        if (selectedMode == TestMode.Write) testWords.filter { !it.furigana.isNullOrBlank() } else testWords
+    }
     var questions    by remember { mutableStateOf<List<Question>>(emptyList()) }
     var qIndex       by remember { mutableStateOf(0) }
     var correctCount by remember { mutableStateOf(0) }
-    var wrongWords   by remember { mutableStateOf<List<KanjiWord>>(emptyList()) }
+    var wrongWords   by remember { mutableStateOf<List<VocabWord>>(emptyList()) }
     var finished     by remember { mutableStateOf(false) }
 
     fun resetToModeSelect() {
@@ -93,10 +97,10 @@ fun TestScreen(language: String, onBack: () -> Unit) {
     val handleBack = { if (selectedMode != null) resetToModeSelect() else onBack() }
     BackHandler { handleBack() }
 
-    LaunchedEffect(selectedMode, testWords.size) {
+    LaunchedEffect(selectedMode, activeWords.size) {
         val mode = selectedMode ?: return@LaunchedEffect
-        if (testWords.size >= 2 && questions.isEmpty()) {
-            questions = buildQuestions(testWords, mode)
+        if (activeWords.size >= 2 && questions.isEmpty()) {
+            questions = buildQuestions(activeWords, mode)
         }
     }
 
@@ -145,7 +149,7 @@ fun TestScreen(language: String, onBack: () -> Unit) {
                 ModeCard("뜻 선택하기",  "한자를 보고 뜻을 고르는 6지 선다") { selectedMode = TestMode.MC }
             }
 
-            testWords.size < 2 ->
+            activeWords.size < 2 ->
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text("단어가 부족합니다.", color = Muted, fontSize = 14.sp)
                 }
@@ -160,7 +164,7 @@ fun TestScreen(language: String, onBack: () -> Unit) {
                 correct    = correctCount,
                 wrongWords = wrongWords,
                 onRetry    = {
-                    questions    = buildQuestions(testWords, selectedMode!!)
+                    questions    = buildQuestions(activeWords, selectedMode!!)
                     qIndex       = 0
                     correctCount = 0
                     wrongWords   = emptyList()
@@ -199,7 +203,7 @@ fun TestScreen(language: String, onBack: () -> Unit) {
                     }
                     val bookmarked = allWords.find { it.id == q.word.id }?.bookmarked ?: q.word.bookmarked
                     val toggleBookmark: () -> Unit = {
-                        scope.launch { db.kanjiDao().setBookmarked(q.word.id, !bookmarked) }
+                        scope.launch { db.vocabDao().setBookmarked(q.word.id, !bookmarked) }
                     }
                     if (q.type == QType.MC) MCQuestion(q, bookmarked, toggleBookmark, advance)
                     else WriteQuestion(q, bookmarked, toggleBookmark, advance)
@@ -278,7 +282,7 @@ private fun MCQuestion(
                 .background(CardBg),
             contentAlignment = Alignment.Center
         ) {
-            Text(question.word.kanji, color = Ink, fontSize = 52.sp,
+            Text(question.word.word, color = Ink, fontSize = 52.sp,
                 fontWeight = FontWeight.Bold, textAlign = TextAlign.Center,
                 modifier = Modifier.padding(vertical = 36.dp))
             Text(
@@ -381,7 +385,7 @@ private fun WriteQuestion(
     var answered by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
     val furiganaList = remember(question.word.furigana) {
-        question.word.furigana.split("|").map { it.trim() }.filter { it.isNotEmpty() }
+        question.word.furigana.orEmpty().split("|").map { it.trim() }.filter { it.isNotEmpty() }
     }
     val isCorrect = input.trim() in furiganaList
 
@@ -400,7 +404,7 @@ private fun WriteQuestion(
                 .background(CardBg),
             contentAlignment = Alignment.Center
         ) {
-            Text(question.word.kanji, color = Ink, fontSize = 52.sp,
+            Text(question.word.word, color = Ink, fontSize = 52.sp,
                 fontWeight = FontWeight.Bold, textAlign = TextAlign.Center,
                 modifier = Modifier.padding(vertical = 36.dp))
             Text(
@@ -479,7 +483,7 @@ private fun WriteQuestion(
 private fun TestResult(
     total: Int,
     correct: Int,
-    wrongWords: List<KanjiWord>,
+    wrongWords: List<VocabWord>,
     onRetry: () -> Unit,
     onBack: () -> Unit
 ) {
@@ -512,10 +516,10 @@ private fun TestResult(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(word.kanji, color = Ink, fontSize = 18.sp,
+                    Text(word.word, color = Ink, fontSize = 18.sp,
                         fontWeight = FontWeight.Bold, modifier = Modifier.width(76.dp))
                     Text(
-                        word.furigana.split("|").map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" / "),
+                        word.furigana.orEmpty().split("|").map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" / "),
                         color = Red, fontSize = 13.sp,
                         modifier = Modifier.weight(1f)
                     )

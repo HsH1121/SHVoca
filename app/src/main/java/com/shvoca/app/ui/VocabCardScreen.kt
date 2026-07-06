@@ -52,8 +52,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.shvoca.app.data.KanjiDatabase
-import com.shvoca.app.data.KanjiWord
+import com.shvoca.app.data.VocabDatabase
+import com.shvoca.app.data.VocabWord
 import com.shvoca.app.ui.theme.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -64,13 +64,13 @@ private val indexOrderSaver = Saver<List<Int>, IntArray>(
 )
 
 @Composable
-fun KanjiCardScreen(language: String, startIndex: Int = 0, shuffled: Boolean = false, wordIds: List<Int>? = null, onBack: () -> Unit) {
+fun VocabCardScreen(language: String, startIndex: Int = 0, shuffled: Boolean = false, wordIds: List<Int>? = null, onBack: () -> Unit) {
     BackHandler { onBack() }
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val db = remember { KanjiDatabase.getInstance(context.applicationContext) }
-    val allWords by db.kanjiDao().getByLanguage(language).collectAsState(initial = emptyList())
+    val db = remember { VocabDatabase.getInstance(context.applicationContext) }
+    val allWords by db.vocabDao().getByLanguage(language).collectAsState(initial = emptyList())
     val baseWords = remember(allWords, wordIds) {
         if (wordIds == null) allWords
         else wordIds.mapNotNull { id -> allWords.find { it.id == id } }
@@ -200,10 +200,10 @@ fun KanjiCardScreen(language: String, startIndex: Int = 0, shuffled: Boolean = f
                     flipped = if (currentPos == pos) flipped else prevFlipped,
                     onClick = { if (currentPos == pos) flipped = !flipped },
                     onSaveMemo = { memo ->
-                        scope.launch { db.kanjiDao().setMemo(word.id, memo) }
+                        scope.launch { db.vocabDao().setMemo(word.id, memo) }
                     },
                     onToggleBookmark = {
-                        scope.launch { db.kanjiDao().setBookmarked(word.id, !word.bookmarked) }
+                        scope.launch { db.vocabDao().setBookmarked(word.id, !word.bookmarked) }
                     }
                 ) }
             }
@@ -391,9 +391,9 @@ private fun ProgressBar(current: Int, total: Int) {
 
 @Composable
 private fun FlipCard(
-    frontWord: KanjiWord,
+    frontWord: VocabWord,
     frontNumber: Int,
-    backWord: KanjiWord,
+    backWord: VocabWord,
     backNumber: Int,
     flipped: Boolean,
     onClick: () -> Unit,
@@ -434,7 +434,7 @@ private fun FlipCard(
                     .align(Alignment.TopStart)
                     .padding(18.dp)
             )
-            FrontFace(frontWord.kanji)
+            FrontFace(frontWord.word)
             Text(
                 "탭하여 확인",
                 color = Muted,
@@ -480,15 +480,15 @@ private fun FlipCard(
 }
 
 @Composable
-private fun FrontFace(kanji: String) {
-    val size = when (kanji.length) {
+private fun FrontFace(word: String) {
+    val size = when (word.length) {
         1, 2 -> 84.sp
         3 -> 64.sp
         4 -> 52.sp
         else -> 40.sp
     }
     Text(
-        kanji,
+        word,
         color = Ink,
         fontSize = size,
         fontWeight = FontWeight.Bold,
@@ -497,7 +497,7 @@ private fun FrontFace(kanji: String) {
 }
 
 @Composable
-private fun BackFace(word: KanjiWord, onSaveMemo: (String) -> Unit) {
+private fun BackFace(word: VocabWord, onSaveMemo: (String) -> Unit) {
     var memo by remember(word.id) { mutableStateOf(word.memo) }
     val dirty = memo != word.memo
 
@@ -512,8 +512,8 @@ private fun BackFace(word: KanjiWord, onSaveMemo: (String) -> Unit) {
             verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text(word.kanji, color = Ink, fontSize = 32.sp, fontWeight = FontWeight.Bold)
-            if (word.furigana.isNotBlank()) {
+            Text(word.word, color = Ink, fontSize = 32.sp, fontWeight = FontWeight.Bold)
+            if (!word.furigana.isNullOrBlank()) {
                 Text(
                     word.furigana,
                     color = Red,

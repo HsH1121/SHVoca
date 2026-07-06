@@ -3,12 +3,12 @@ package com.shvoca.app.data
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 
-@Entity(tableName = "kanji_words")
-data class KanjiWord(
+@Entity(tableName = "vocab_words")
+data class VocabWord(
     @PrimaryKey(autoGenerate = true) val id: Int = 0,
     val language: String,
-    val kanji: String,
-    val furigana: String,
+    val word: String,
+    val furigana: String?,
     val meaning: String,
     val bookmarked: Boolean = false,
     val variant: String? = null,

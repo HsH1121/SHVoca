@@ -59,8 +59,8 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import com.shvoca.app.BuildConfig
 import com.shvoca.app.R
-import com.shvoca.app.data.KanjiDatabase
-import com.shvoca.app.data.KanjiWord
+import com.shvoca.app.data.VocabDatabase
+import com.shvoca.app.data.VocabWord
 import com.shvoca.app.ui.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -80,11 +80,11 @@ import kotlin.math.roundToInt
 // 목록을 뽑아준다. 이전 OCR 기반 파이프라인은 ui/legacyocr/LegacyOcrPhotoAddScreen.kt에
 // 보존되어 있다(현재는 어디에서도 연결하지 않음).
 
-private data class ParsedWord(val kanji: String, val furigana: String, val meaning: String, val variant: String? = null)
+private data class ParsedWord(val word: String, val furigana: String, val meaning: String, val variant: String? = null)
 
 // 검토 화면에서 편집 중인 단어 한 건. variant(간체/번체)는 Gemini가 판단해서 채워주고,
 // 구분이 없거나 애매한 경우 null로 둔다 — MainActivity가 화면 간 상태로 들고 있어야 해서 private로 두지 않는다.
-data class DraftWord(val kanji: String, val furigana: String, val meaning: String, val variant: String? = null)
+data class DraftWord(val word: String, val furigana: String, val meaning: String, val variant: String? = null)
 
 private fun createImageUri(context: Context): Uri {
     val dir = File(context.cacheDir, "images").also { it.mkdirs() }
@@ -159,12 +159,12 @@ private suspend fun parseImageWithBackend(languageType: String, bitmap: Bitmap):
                     .mapNotNull { furiganaArr?.optString(it)?.takeIf { s -> s.isNotBlank() } }
                     .joinToString("|")
                 ParsedWord(
-                    kanji    = obj.optString("kanji"),
+                    word     = obj.optString("word"),
                     furigana = furigana,
                     meaning  = obj.optString("meaning"),
                     variant  = obj.optString("variant").ifBlank { null }
                 )
-            }.filter { it.kanji.isNotBlank() || it.meaning.isNotBlank() }
+            }.filter { it.word.isNotBlank() || it.meaning.isNotBlank() }
         } catch (e: Exception) {
             emptyList()
         } finally {
@@ -182,8 +182,8 @@ fun PhotoWordAddContent(
 ) {
     val context = LocalContext.current
     val scope   = rememberCoroutineScope()
-    val db      = remember { KanjiDatabase.getInstance(context.applicationContext) }
-    val book    by db.kanjiDao().getBookByName(language).collectAsState(initial = null)
+    val db      = remember { VocabDatabase.getInstance(context.applicationContext) }
+    val book    by db.vocabDao().getBookByName(language).collectAsState(initial = null)
     val langType = book?.languageType ?: "영어"
 
     var isLoading by remember { mutableStateOf(false) }
@@ -348,7 +348,7 @@ fun PhotoCropScreen(
                 }
                 val words = parseImageWithBackend(languageType, cropped)
                 if (words.isEmpty()) { errorMsg = "단어를 파싱하지 못했습니다."; isParsing = false; return@launch }
-                onParsed(languageType, words.map { DraftWord(it.kanji, it.furigana, it.meaning, it.variant) })
+                onParsed(languageType, words.map { DraftWord(it.word, it.furigana, it.meaning, it.variant) })
             } catch (e: Exception) {
                 errorMsg = e.message ?: "오류가 발생했습니다."
                 isParsing = false
@@ -736,7 +736,7 @@ fun PhotoWordReviewScreen(
 
     val context = LocalContext.current
     val scope   = rememberCoroutineScope()
-    val db      = remember { KanjiDatabase.getInstance(context.applicationContext) }
+    val db      = remember { VocabDatabase.getInstance(context.applicationContext) }
 
     var editWords by remember { mutableStateOf(initialWords) }
     var selected  by remember { mutableStateOf(List(initialWords.size) { true }) }
@@ -824,9 +824,9 @@ fun PhotoWordReviewScreen(
             onClick = {
                 val toInsert = editWords.zip(selected)
                     .filter { (_, sel) -> sel }
-                    .map { (w, _) -> KanjiWord(language = language, kanji = w.kanji, furigana = w.furigana, meaning = w.meaning, variant = w.variant) }
+                    .map { (w, _) -> VocabWord(language = language, word = w.word, furigana = w.furigana.ifBlank { null }, meaning = w.meaning, variant = w.variant) }
                 scope.launch {
-                    db.kanjiDao().insertAll(toInsert)
+                    db.vocabDao().insertAll(toInsert)
                     onBack()
                 }
             },
@@ -879,7 +879,7 @@ private fun ParsedWordCard(
         )
         Spacer(Modifier.width(8.dp))
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            WordField(label1, word.kanji) { onChange(word.copy(kanji = it)) }
+            WordField(label1, word.word) { onChange(word.copy(word = it)) }
             if (isJapanese) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(label2, color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold,

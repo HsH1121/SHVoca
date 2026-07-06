@@ -14,7 +14,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.shvoca.app.data.FirestoreUserRepository
-import com.shvoca.app.data.KanjiDatabase
+import com.shvoca.app.data.VocabDatabase
 import com.shvoca.app.data.LoginLog
 import com.shvoca.app.data.RegisterResult
 import com.shvoca.app.data.RemoteUserRepository
@@ -34,12 +34,12 @@ private object AppOpenLogGuard {
 
 // 오프라인 큐에 쌓인 로그인 시각들을 서버에 한 번에 올리고, 성공한 경우에만 로컬에서 지운다.
 private suspend fun flushLoginLogs(
-    db: KanjiDatabase,
+    db: VocabDatabase,
     remoteRepo: RemoteUserRepository,
     nickname: String,
     deviceId: String
 ) {
-    val dao = db.kanjiDao()
+    val dao = db.vocabDao()
     val pending = dao.getLoginLogs()
     if (pending.isEmpty()) return
     if (remoteRepo.logAppOpens(nickname, deviceId, pending.map { it.loggedAtMillis })) {
@@ -66,7 +66,7 @@ fun AppGate(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val db = remember { KanjiDatabase.getInstance(context.applicationContext) }
+    val db = remember { VocabDatabase.getInstance(context.applicationContext) }
     val deviceId = remember { getDeviceId(context) }
     val online by rememberIsOnline()
 
@@ -76,14 +76,14 @@ fun AppGate(
     var gate by remember { mutableStateOf<GateState>(GateState.Loading) }
 
     LaunchedEffect(Unit) {
-        val profile = db.kanjiDao().getUserProfileOnce()
+        val profile = db.vocabDao().getUserProfileOnce()
         localNickname = profile?.nickname
         localBlocked = profile?.blocked ?: false
         // 닉네임이 이미 등록된 상태에서 앱이 콜드 스타트될 때마다 켠 시각을 로컬 큐에 남긴다.
         // 온라인이면 아래 검증 LaunchedEffect가 곧바로 이 큐를 비워 서버로 올린다.
         if (profile?.nickname != null && !AppOpenLogGuard.logged) {
             AppOpenLogGuard.logged = true
-            db.kanjiDao().insertLoginLog(LoginLog(loggedAtMillis = System.currentTimeMillis()))
+            db.vocabDao().insertLoginLog(LoginLog(loggedAtMillis = System.currentTimeMillis()))
         }
         localLoaded = true
     }
@@ -111,7 +111,7 @@ fun AppGate(
         suspend fun clearLocalBlockIfNeeded() {
             if (localBlocked) {
                 localBlocked = false
-                db.kanjiDao().setBlocked(false)
+                db.vocabDao().setBlocked(false)
             }
         }
 
@@ -131,7 +131,7 @@ fun AppGate(
             VerifyResult.DeviceBlocked -> {
                 if (!localBlocked) {
                     localBlocked = true
-                    db.kanjiDao().setBlocked(true)
+                    db.vocabDao().setBlocked(true)
                 }
                 GateState.DeviceBlocked
             }
@@ -146,7 +146,7 @@ fun AppGate(
         scope.launch {
             when (val result = remoteRepo.register(name, deviceId)) {
                 RegisterResult.Success -> {
-                    db.kanjiDao().setUserProfile(UserProfile(nickname = name))
+                    db.vocabDao().setUserProfile(UserProfile(nickname = name))
                     localNickname = name
                 }
                 RegisterResult.AlreadyTaken -> gate = GateState.NicknameEntry(error = "이미 사용 중인 닉네임이에요.")

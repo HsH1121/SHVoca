@@ -36,7 +36,7 @@ import com.shvoca.app.data.BookSummary
 import com.shvoca.app.data.DuplicateAction
 import com.shvoca.app.data.ImportPreview
 import com.shvoca.app.data.ImportSummary
-import com.shvoca.app.data.KanjiDatabase
+import com.shvoca.app.data.VocabDatabase
 import com.shvoca.app.data.VocabBook
 import com.shvoca.app.data.applyImport
 import com.shvoca.app.data.buildImportPreview
@@ -63,10 +63,10 @@ private fun langColor(type: String): Color = when (type) {
 @Composable
 fun LanguageSelectScreen(canWrite: Boolean, onLanguageSelected: (String) -> Unit) {
     val context = LocalContext.current
-    val db      = remember { KanjiDatabase.getInstance(context.applicationContext) }
+    val db      = remember { VocabDatabase.getInstance(context.applicationContext) }
     val scope   = rememberCoroutineScope()
 
-    val books by db.kanjiDao().getBookSummaries().collectAsState(initial = emptyList())
+    val books by db.vocabDao().getBookSummaries().collectAsState(initial = emptyList())
 
     var showAddDialog by remember { mutableStateOf(false) }
     var editTarget    by remember { mutableStateOf<BookSummary?>(null) }
@@ -80,7 +80,7 @@ fun LanguageSelectScreen(canWrite: Boolean, onLanguageSelected: (String) -> Unit
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch(Dispatchers.IO) {
             try {
-                val json = exportVocabToJson(db.kanjiDao())
+                val json = exportVocabToJson(db.vocabDao())
                 context.contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray()) }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
@@ -97,7 +97,7 @@ fun LanguageSelectScreen(canWrite: Boolean, onLanguageSelected: (String) -> Unit
                 val json = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
                     ?: throw JSONException("empty")
                 val parsed = parseBackupJson(json)
-                val preview = buildImportPreview(db.kanjiDao(), parsed)
+                val preview = buildImportPreview(db.vocabDao(), parsed)
                 withContext(Dispatchers.Main) { importPreview = preview }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) { importError = "올바른 백업 파일이 아니에요." }
@@ -179,7 +179,7 @@ fun LanguageSelectScreen(canWrite: Boolean, onLanguageSelected: (String) -> Unit
             onDismiss = { showAddDialog = false },
             onConfirm = { name, langType ->
                 scope.launch(Dispatchers.IO) {
-                    db.kanjiDao().insertBook(VocabBook(name = name, languageType = langType))
+                    db.vocabDao().insertBook(VocabBook(name = name, languageType = langType))
                 }
                 showAddDialog = false
             }
@@ -209,7 +209,7 @@ fun LanguageSelectScreen(canWrite: Boolean, onLanguageSelected: (String) -> Unit
             onDismiss = { editTarget = null },
             onConfirm = { name, langType ->
                 scope.launch(Dispatchers.IO) {
-                    db.kanjiDao().renameBook(
+                    db.vocabDao().renameBook(
                         oldName = target.name,
                         book    = VocabBook(id = target.id, name = name, languageType = langType)
                     )
@@ -218,7 +218,7 @@ fun LanguageSelectScreen(canWrite: Boolean, onLanguageSelected: (String) -> Unit
             },
             onDelete = {
                 scope.launch(Dispatchers.IO) {
-                    db.kanjiDao().deleteBookWithWords(
+                    db.vocabDao().deleteBookWithWords(
                         VocabBook(id = target.id, name = target.name, languageType = target.languageType)
                     )
                 }
@@ -233,7 +233,7 @@ fun LanguageSelectScreen(canWrite: Boolean, onLanguageSelected: (String) -> Unit
             onDismiss = { importPreview = null },
             onConfirm = { actions ->
                 scope.launch(Dispatchers.IO) {
-                    val summary = applyImport(db.kanjiDao(), preview, actions)
+                    val summary = applyImport(db.vocabDao(), preview, actions)
                     withContext(Dispatchers.Main) {
                         importPreview = null
                         importSummary = summary

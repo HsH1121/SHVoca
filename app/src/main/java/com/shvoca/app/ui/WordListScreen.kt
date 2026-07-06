@@ -32,18 +32,22 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
-import com.shvoca.app.data.KanjiDatabase
-import com.shvoca.app.data.KanjiWord
+import com.shvoca.app.data.VocabDatabase
+import com.shvoca.app.data.VocabWord
 import com.shvoca.app.data.VocabBook
 import com.shvoca.app.ui.theme.*
 import kotlinx.coroutines.launch
 
-private enum class HideMode { NONE, KANJI, MEANING }
+private enum class HideMode { NONE, WORD, MEANING }
 
 private fun maskOf(text: String): String = "●●●"
 
-private fun parseHideMode(value: String): HideMode =
-    try { HideMode.valueOf(value) } catch (e: IllegalArgumentException) { HideMode.NONE }
+// 예전 버전은 HideMode.WORD가 KANJI라는 이름이었다 — 기존에 저장된 값과의 하위 호환.
+private fun parseHideMode(value: String): HideMode = try {
+    HideMode.valueOf(value)
+} catch (e: IllegalArgumentException) {
+    if (value == "KANJI") HideMode.WORD else HideMode.NONE
+}
 
 @Composable
 fun WordListScreen(
@@ -59,9 +63,9 @@ fun WordListScreen(
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val db = remember { KanjiDatabase.getInstance(context.applicationContext) }
-    val words by db.kanjiDao().getByLanguage(language).collectAsState(initial = emptyList())
-    val book: VocabBook? by db.kanjiDao().getBookByName(language).collectAsState(initial = null)
+    val db = remember { VocabDatabase.getInstance(context.applicationContext) }
+    val words by db.vocabDao().getByLanguage(language).collectAsState(initial = emptyList())
+    val book: VocabBook? by db.vocabDao().getBookByName(language).collectAsState(initial = null)
 
     var showBookmarkedOnly by remember { mutableStateOf(false) }
     val displayWords = remember(words, showBookmarkedOnly) {
@@ -77,14 +81,14 @@ fun WordListScreen(
 
     fun selectHideMode(mode: HideMode) {
         hideMode = mode
-        scope.launch { db.kanjiDao().setHideMode(language, mode.name) }
+        scope.launch { db.vocabDao().setHideMode(language, mode.name) }
     }
 
     var showAddDialog by remember { mutableStateOf(false) }
     var showPhotoSheet by remember { mutableStateOf(false) }
     var editMode by remember { mutableStateOf(false) }
-    var editTarget by remember { mutableStateOf<KanjiWord?>(null) }
-    var deleteTarget by remember { mutableStateOf<KanjiWord?>(null) }
+    var editTarget by remember { mutableStateOf<VocabWord?>(null) }
+    var deleteTarget by remember { mutableStateOf<VocabWord?>(null) }
 
     Column(
         modifier = Modifier
@@ -137,7 +141,7 @@ fun WordListScreen(
             Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterTab("전체 보기", selected = hideMode == HideMode.NONE) { selectHideMode(HideMode.NONE) }
-                    FilterTab("원문 가리기", selected = hideMode == HideMode.KANJI) { selectHideMode(HideMode.KANJI) }
+                    FilterTab("원문 가리기", selected = hideMode == HideMode.WORD) { selectHideMode(HideMode.WORD) }
                     FilterTab("뜻 가리기", selected = hideMode == HideMode.MEANING) { selectHideMode(HideMode.MEANING) }
                 }
                 Spacer(Modifier.weight(1f))
@@ -193,13 +197,13 @@ fun WordListScreen(
                             fontWeight = FontWeight.Medium,
                             modifier = Modifier.width(28.dp)
                         )
-                        val kanjiHidden = hideMode == HideMode.KANJI
+                        val wordHidden = hideMode == HideMode.WORD
                         val meaningHidden = hideMode == HideMode.MEANING
 
                         Text(
-                            if (kanjiHidden) maskOf(word.kanji) else word.kanji,
-                            color = if (kanjiHidden) Muted else Ink,
-                            fontSize = if (kanjiHidden) 15.sp else 17.sp,
+                            if (wordHidden) maskOf(word.word) else word.word,
+                            color = if (wordHidden) Muted else Ink,
+                            fontSize = if (wordHidden) 15.sp else 17.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.weight(1f)
                         )
@@ -245,7 +249,7 @@ fun WordListScreen(
                                         interactionSource = remember { MutableInteractionSource() },
                                         indication = null
                                     ) {
-                                        scope.launch { db.kanjiDao().setBookmarked(word.id, !word.bookmarked) }
+                                        scope.launch { db.vocabDao().setBookmarked(word.id, !word.bookmarked) }
                                     }
                             )
                         }
@@ -294,7 +298,7 @@ fun WordListScreen(
             },
             text = {
                 Text(
-                    "'${target.kanji}' 단어를 삭제할까요?",
+                    "'${target.word}' 단어를 삭제할까요?",
                     color = Muted,
                     fontSize = 14.sp
                 )
@@ -302,7 +306,7 @@ fun WordListScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        scope.launch { db.kanjiDao().deleteWord(target.id) }
+                        scope.launch { db.vocabDao().deleteWord(target.id) }
                         deleteTarget = null
                     },
                     shape = RoundedCornerShape(10.dp),
@@ -322,16 +326,16 @@ fun WordListScreen(
     editTarget?.let { target ->
         AddWordDialog(
             languageType = book?.languageType ?: "일본어",
-            initialKanji = target.kanji,
-            initialFurigana = target.furigana,
+            initialWord = target.word,
+            initialFurigana = target.furigana ?: "",
             initialMeaning = target.meaning,
             initialVariant = target.variant ?: "",
             title = "단어 수정",
             confirmLabel = "수정",
             onDismiss = { editTarget = null },
-            onConfirm = { kanji, furigana, meaning, variant ->
+            onConfirm = { word, furigana, meaning, variant ->
                 scope.launch {
-                    db.kanjiDao().updateWord(target.id, kanji, furigana, meaning, variant)
+                    db.vocabDao().updateWord(target.id, word, furigana.ifBlank { null }, meaning, variant)
                 }
                 editTarget = null
             }
@@ -343,14 +347,14 @@ fun WordListScreen(
             languageType = book!!.languageType,
             onDismiss = { showAddDialog = false },
             onPhotoAdd = { showPhotoSheet = true },
-            onConfirm = { kanji, furigana, meaning, variant ->
+            onConfirm = { word, furigana, meaning, variant ->
                 scope.launch {
-                    db.kanjiDao().insertAll(
+                    db.vocabDao().insertAll(
                         listOf(
-                            KanjiWord(
+                            VocabWord(
                                 language = language,
-                                kanji = kanji,
-                                furigana = furigana,
+                                word = word,
+                                furigana = furigana.ifBlank { null },
                                 meaning = meaning,
                                 variant = variant
                             )
@@ -421,7 +425,7 @@ private fun FilterTab(label: String, selected: Boolean, onClick: () -> Unit) {
 @Composable
 private fun AddWordDialog(
     languageType: String,
-    initialKanji: String = "",
+    initialWord: String = "",
     initialFurigana: String = "",
     initialMeaning: String = "",
     initialVariant: String = "",
@@ -429,9 +433,9 @@ private fun AddWordDialog(
     confirmLabel: String = "추가",
     onDismiss: () -> Unit,
     onPhotoAdd: (() -> Unit)? = null,
-    onConfirm: (kanji: String, furigana: String, meaning: String, variant: String) -> Unit
+    onConfirm: (word: String, furigana: String, meaning: String, variant: String) -> Unit
 ) {
-    var original by remember { mutableStateOf(initialKanji) }
+    var original by remember { mutableStateOf(initialWord) }
     var readings by remember {
         mutableStateOf(
             if (languageType == "일본어")
@@ -456,12 +460,8 @@ private fun AddWordDialog(
     val showVariant = languageType == "한자" || languageType == "중국어"
     val isJapanese = languageType == "일본어"
 
-    val readingValid = when {
-        readingLabel == null -> true
-        isJapanese -> readings.any { it.isNotBlank() }
-        else -> readings.first().isNotBlank()
-    }
-    val canSave = original.isNotBlank() && meaning.isNotBlank() && readingValid &&
+    // 후리가나/발음은 입력하지 않아도 저장할 수 있다 — 미기입 시 furigana는 null로 저장된다.
+    val canSave = original.isNotBlank() && meaning.isNotBlank() &&
             (!showVariant || variant.isNotBlank())
 
     Dialog(onDismissRequest = onDismiss) {

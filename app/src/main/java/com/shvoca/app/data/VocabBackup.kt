@@ -4,13 +4,14 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 // 단어장 내보내기/가져오기. 별도 라이브러리 없이 안드로이드 내장 org.json만 사용한다.
-// 포맷: { version, books: [ { name, languageType, hideMode, words: [ { kanji, furigana, meaning, variant, memo, bookmarked } ] } ] }
+// 포맷: { version, books: [ { name, languageType, hideMode, words: [ { word, furigana, meaning, variant, memo, bookmarked } ] } ] }
+// v1은 원문 필드 키가 "kanji"였다 — 하위 호환을 위해 가져오기 시 "word"가 없으면 "kanji"를 읽는다.
 
-private const val BACKUP_VERSION = 1
+private const val BACKUP_VERSION = 2
 
 data class BackupWord(
-    val kanji: String,
-    val furigana: String,
+    val word: String,
+    val furigana: String?,
     val meaning: String,
     val variant: String,
     val memo: String,
@@ -57,7 +58,7 @@ fun nextAvailableBookName(name: String, existingNames: Set<String>): String {
     return candidate
 }
 
-suspend fun exportVocabToJson(dao: KanjiDao): String {
+suspend fun exportVocabToJson(dao: VocabDao): String {
     val books = dao.getAllBooksOnce()
     val booksJson = JSONArray()
     for (book in books) {
@@ -66,8 +67,8 @@ suspend fun exportVocabToJson(dao: KanjiDao): String {
         for (word in words) {
             wordsJson.put(
                 JSONObject().apply {
-                    put("kanji", word.kanji)
-                    put("furigana", word.furigana)
+                    put("word", word.word)
+                    put("furigana", word.furigana ?: "")
                     put("meaning", word.meaning)
                     put("variant", word.variant ?: "")
                     put("memo", word.memo)
@@ -100,8 +101,8 @@ fun parseBackupJson(json: String): List<BackupBook> {
         val words = (0 until wordsJson.length()).map { j ->
             val w = wordsJson.getJSONObject(j)
             BackupWord(
-                kanji = w.getString("kanji"),
-                furigana = w.optString("furigana", ""),
+                word = if (w.has("word")) w.getString("word") else w.getString("kanji"),
+                furigana = w.optString("furigana", "").ifBlank { null },
                 meaning = w.getString("meaning"),
                 variant = w.optString("variant", ""),
                 memo = w.optString("memo", ""),
@@ -117,7 +118,7 @@ fun parseBackupJson(json: String): List<BackupBook> {
     }
 }
 
-suspend fun buildImportPreview(dao: KanjiDao, parsed: List<BackupBook>): ImportPreview {
+suspend fun buildImportPreview(dao: VocabDao, parsed: List<BackupBook>): ImportPreview {
     val existingNames = dao.getAllBooksOnce().map { it.name }.toSet()
     val (duplicates, fresh) = parsed.partition { it.name in existingNames }
     return ImportPreview(newBooks = fresh, duplicateBooks = duplicates)
@@ -125,7 +126,7 @@ suspend fun buildImportPreview(dao: KanjiDao, parsed: List<BackupBook>): ImportP
 
 // actions: 중복 단어장 이름 -> 처리 방식. 없는 이름은 SKIP으로 취급.
 suspend fun applyImport(
-    dao: KanjiDao,
+    dao: VocabDao,
     preview: ImportPreview,
     actions: Map<String, DuplicateAction>
 ): ImportSummary {
@@ -143,7 +144,7 @@ suspend fun applyImport(
 
     for (book in preview.newBooks) {
         dao.insertBook(VocabBook(name = book.name, languageType = book.languageType, hideMode = book.hideMode))
-        dao.insertAll(book.words.map { it.toKanjiWord(book.name) })
+        dao.insertAll(book.words.map { it.toVocabWord(book.name) })
         usedNames.add(book.name)
         addedBooks++
         addedWords += book.words.size
@@ -153,7 +154,7 @@ suspend fun applyImport(
         when (actions[book.name] ?: DuplicateAction.SKIP) {
             DuplicateAction.SKIP -> skippedBooks++
             DuplicateAction.MERGE -> {
-                dao.insertAll(book.words.map { it.toKanjiWord(book.name) })
+                dao.insertAll(book.words.map { it.toVocabWord(book.name) })
                 mergedBooks++
                 mergedWords += book.words.size
             }
@@ -161,7 +162,7 @@ suspend fun applyImport(
                 val newName = nextAvailableBookName(book.name, usedNames)
                 usedNames.add(newName)
                 dao.insertBook(VocabBook(name = newName, languageType = book.languageType, hideMode = book.hideMode))
-                dao.insertAll(book.words.map { it.toKanjiWord(newName) })
+                dao.insertAll(book.words.map { it.toVocabWord(newName) })
                 separatedBooks++
                 separatedWords += book.words.size
             }
@@ -171,9 +172,9 @@ suspend fun applyImport(
     return ImportSummary(addedBooks, addedWords, mergedBooks, mergedWords, separatedBooks, separatedWords, skippedBooks)
 }
 
-private fun BackupWord.toKanjiWord(language: String) = KanjiWord(
+private fun BackupWord.toVocabWord(language: String) = VocabWord(
     language = language,
-    kanji = kanji,
+    word = word,
     furigana = furigana,
     meaning = meaning,
     bookmarked = bookmarked,
