@@ -1,6 +1,7 @@
 package com.shvoca.app.tts
 
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -8,7 +9,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.suspendCancellableCoroutine
 import java.util.Locale
+import kotlin.coroutines.resume
 
 private fun localeFor(languageType: String): Locale = when (languageType) {
     "영어"   -> Locale.US
@@ -30,6 +34,23 @@ private fun pronounceableWord(word: String, reading: String?, languageType: Stri
 }
 
 class VocabTts(private val engine: TextToSpeech) {
+    private var utteranceSeq = 0
+    private val waiters = mutableMapOf<String, CancellableContinuation<Unit>>()
+
+    init {
+        engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) {}
+            override fun onDone(utteranceId: String?) = resumeWaiter(utteranceId)
+            override fun onError(utteranceId: String?) = resumeWaiter(utteranceId)
+            override fun onStop(utteranceId: String?, interrupted: Boolean) = resumeWaiter(utteranceId)
+        })
+    }
+
+    private fun resumeWaiter(utteranceId: String?) {
+        val cont = utteranceId?.let { waiters.remove(it) } ?: return
+        if (cont.isActive) cont.resume(Unit)
+    }
+
     fun speakWord(word: String, reading: String?, languageType: String, rate: Float) {
         speak(pronounceableWord(word, reading, languageType), localeFor(languageType), rate)
     }
@@ -38,14 +59,46 @@ class VocabTts(private val engine: TextToSpeech) {
         speak(meaning, Locale.KOREAN, rate)
     }
 
-    fun stop() = engine.stop()
+    // 자동 재생 간격을 음성 출력이 완전히 끝난 시점부터 세기 위해 재생 완료까지 대기한다.
+    suspend fun speakWordAndAwaitDone(word: String, reading: String?, languageType: String, rate: Float) {
+        speakAndAwait(pronounceableWord(word, reading, languageType), localeFor(languageType), rate)
+    }
+
+    suspend fun speakMeaningAndAwaitDone(meaning: String, rate: Float) {
+        speakAndAwait(meaning, Locale.KOREAN, rate)
+    }
+
+    fun stop() {
+        waiters.keys.toList().forEach { resumeWaiter(it) }
+        engine.stop()
+    }
+
+    private fun applyVoiceSettings(locale: Locale, rate: Float): Boolean {
+        val result = engine.setLanguage(locale)
+        if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) return false
+        engine.setSpeechRate(rate)
+        return true
+    }
 
     private fun speak(text: String, locale: Locale, rate: Float) {
         if (text.isBlank()) return
-        val result = engine.setLanguage(locale)
-        if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) return
-        engine.setSpeechRate(rate)
+        if (!applyVoiceSettings(locale, rate)) return
         engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, null)
+    }
+
+    private suspend fun speakAndAwait(text: String, locale: Locale, rate: Float) {
+        if (text.isBlank()) return
+        if (!applyVoiceSettings(locale, rate)) return
+        val utteranceId = "vocab_${utteranceSeq++}"
+        suspendCancellableCoroutine { cont ->
+            waiters[utteranceId] = cont
+            cont.invokeOnCancellation { waiters.remove(utteranceId) }
+            val queued = engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+            if (queued == TextToSpeech.ERROR) {
+                waiters.remove(utteranceId)
+                if (cont.isActive) cont.resume(Unit)
+            }
+        }
     }
 }
 

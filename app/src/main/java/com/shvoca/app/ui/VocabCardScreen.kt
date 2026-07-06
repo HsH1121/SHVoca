@@ -115,10 +115,10 @@ fun VocabCardScreen(language: String, startIndex: Int = 0, shuffled: Boolean = f
         val d = (intervalValues[intervalIndex] * 1000).toLong()
         val rate = speedValues[speedIndex]
 
-        tts?.speakWord(word.word, word.reading, language, rate)
+        tts?.speakWordAndAwaitDone(word.word, word.reading, language, rate)
         delay(d)
         flipped = true
-        tts?.speakMeaning(word.meaning, rate)
+        tts?.speakMeaningAndAwaitDone(word.meaning, rate)
         delay(d)
         if (pos < indexOrder.size - 1) {
             moveDirection = 1
