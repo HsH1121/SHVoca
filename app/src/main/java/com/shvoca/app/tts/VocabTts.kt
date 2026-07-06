@@ -7,7 +7,6 @@ import android.media.AudioTrack
 import android.media.PlaybackParams
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
-import android.util.Log
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -107,8 +106,6 @@ class VocabTts(private val context: Context, private val engine: TextToSpeech) {
     // 이렇게 하면 재생 도중에도 이미 만들어진 오디오의 재생 속도를 즉시 바꿀 수 있다.
     @Volatile private var currentSpeed = 1.0f
     @Volatile private var activeTrack: AudioTrack? = null
-    // 현재 재생 중인 트랙(=보이스 샘플레이트)이 실제로 받아들이는 최대 배속. 트랙마다 프로빙해서 갱신한다.
-    @Volatile private var maxSpeed = 5.0f
 
     init {
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
@@ -125,38 +122,17 @@ class VocabTts(private val context: Context, private val engine: TextToSpeech) {
     }
 
     // 현재 재생 중인 음성이 있다면 그 자리에서 즉시 배속을 반영한다.
-    // 사용자가 고른 값은 currentSpeed에 그대로 두되(더 여유 있는 보이스로 넘어가면 그때 올라감),
-    // 실제 트랙에는 그 트랙이 감당 가능한 maxSpeed로 클램프해서 적용한다.
     fun setSpeed(rate: Float) {
         currentSpeed = rate
-        val applied = min(rate, maxSpeed)
         activeTrack?.let {
             try {
-                it.playbackParams = PlaybackParams().setSpeed(applied).setPitch(1f)
+                it.playbackParams = PlaybackParams().setSpeed(rate).setPitch(1f)
             } catch (_: IllegalStateException) {
                 // 트랙이 막 release된 직후일 수 있음 — 다음 발화부터 반영됨
-            } catch (e: IllegalArgumentException) {
-                // 클램프했는데도 거부되면(프로빙 이후 상태 변화 등) 크래시 대신 직전 배속을 유지한다.
-                Log.w("VocabTts", "setPlaybackParams rejected speed=$applied (max=$maxSpeed): ${e.message}")
-            }
-        }
-    }
-
-    // 재생 전(소리 안 남) 트랙에 배속을 높은 값부터 내려가며 실제로 걸어봐서, 이 트랙(=보이스
-    // 샘플레이트)이 받아들이는 최대 배속을 찾는다. 슬라이더와 같은 0.25 간격으로 3.0 → 0.25를 훑는다.
-    private fun probeMaxSpeed(track: AudioTrack): Float {
-        var s = 3.0f
-        while (s > 0.25f) {
-            try {
-                track.playbackParams = PlaybackParams().setSpeed(s).setPitch(1f)
-                return s
             } catch (_: IllegalArgumentException) {
-                s -= 0.25f
-            } catch (_: IllegalStateException) {
-                return 0.25f
+                // 기기가 지원하지 않는 배속이면 크래시 대신 무시하고 직전 배속을 유지한다.
             }
         }
-        return 0.25f
     }
 
     fun speakWord(word: String, reading: String?, languageType: String, rate: Float) {
@@ -255,14 +231,10 @@ class VocabTts(private val context: Context, private val engine: TextToSpeech) {
             .build()
 
         try {
-            maxSpeed = probeMaxSpeed(track)
-            Log.i("VocabTts", "voice sampleRate=${wav.sampleRate}Hz, maxSpeed=${maxSpeed}x")
-            val applied = min(currentSpeed, maxSpeed)
             try {
-                track.playbackParams = PlaybackParams().setSpeed(applied).setPitch(1f)
-            } catch (e: IllegalArgumentException) {
-                // 프로빙으로 클램프까지 했는데도 거부되면 기본 속도(1.0)로 재생한다.
-                Log.w("VocabTts", "initial setPlaybackParams rejected speed=$applied: ${e.message}")
+                track.playbackParams = PlaybackParams().setSpeed(currentSpeed).setPitch(1f)
+            } catch (_: IllegalArgumentException) {
+                // 기기가 지원하지 않는 배속이면 기본 속도(1.0)로 재생한다.
             }
             activeTrack = track
             track.play()

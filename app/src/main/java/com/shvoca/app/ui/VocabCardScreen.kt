@@ -93,11 +93,11 @@ fun VocabCardScreen(language: String, startIndex: Int = 0, shuffled: Boolean = f
     var moveDirection by remember { mutableStateOf(1) }
     var autoPlay by remember { mutableStateOf(false) }
     var intervalIndex by remember { mutableStateOf(3) }
-    var speedIndex by remember { mutableStateOf(3) }
-    val intervalValues = floatArrayOf(0.5f, 1.0f, 1.5f, 2.0f, 2.5f, 3.0f, 3.5f, 4.0f, 4.5f, 5.0f)
+    var speedIndex by remember { mutableStateOf(2) }
+    val intervalValues = floatArrayOf(0.5f, 1.0f, 1.5f, 2.0f, 2.5f, 3.0f)
     // 기기(예: 삼성)가 AudioTrack 배속을 1.5x 근처로 하드 캡하는 경우가 있어, 슬라이더는 1.5x까지만
-    // 두고 대신 0.25 간격으로 세분화한다. 기본값은 1.0x(index 3).
-    val speedValues    = floatArrayOf(0.25f, 0.5f, 0.75f, 1.0f, 1.25f, 1.5f)
+    // 두고 대신 0.25 간격으로 세분화한다. 0.25x는 발음이 뭉개져 제외. 기본값은 1.0x(index 2).
+    val speedValues    = floatArrayOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f)
 
     LaunchedEffect(baseWords.size) {
         if (baseWords.isNotEmpty() && indexOrder.isEmpty()) {
