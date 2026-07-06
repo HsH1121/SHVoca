@@ -5,16 +5,16 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- S (thin strokes, 4pt wide) -->
-    <path android:fillColor="#5BADCE" android:pathData="M16,16 L48,16 L48,20 L16,20 Z"/>
-    <path android:fillColor="#5BADCE" android:pathData="M16,16 L20,16 L20,54 L16,54 Z"/>
-    <path android:fillColor="#5BADCE" android:pathData="M16,50 L48,50 L48,54 L16,54 Z"/>
-    <path android:fillColor="#5BADCE" android:pathData="M44,50 L48,50 L48,92 L44,92 Z"/>
-    <path android:fillColor="#5BADCE" android:pathData="M16,88 L48,88 L48,92 L16,92 Z"/>
+    <!-- S — x:[30,51] y:[30,78], 모든 꼭짓점이 safe circle(반지름 36, 중심 54,54) 안에 위치 -->
+    <path android:fillColor="#5BADCE" android:pathData="M30,30 L51,30 L51,33 L30,33 Z"/>
+    <path android:fillColor="#5BADCE" android:pathData="M30,30 L33,30 L33,54 L30,54 Z"/>
+    <path android:fillColor="#5BADCE" android:pathData="M30,51 L51,51 L51,54 L30,54 Z"/>
+    <path android:fillColor="#5BADCE" android:pathData="M48,51 L51,51 L51,78 L48,78 Z"/>
+    <path android:fillColor="#5BADCE" android:pathData="M30,75 L51,75 L51,78 L30,78 Z"/>
 
-    <!-- H (thin strokes, 4pt wide) -->
-    <path android:fillColor="#5BADCE" android:pathData="M60,16 L64,16 L64,92 L60,92 Z"/>
-    <path android:fillColor="#5BADCE" android:pathData="M88,16 L92,16 L92,92 L88,92 Z"/>
-    <path android:fillColor="#5BADCE" android:pathData="M60,52 L92,52 L92,56 L60,56 Z"/>
+    <!-- H — x:[57,78] y:[30,78] -->
+    <path android:fillColor="#5BADCE" android:pathData="M57,30 L60,30 L60,78 L57,78 Z"/>
+    <path android:fillColor="#5BADCE" android:pathData="M75,30 L78,30 L78,78 L75,78 Z"/>
+    <path android:fillColor="#5BADCE" android:pathData="M57,52 L78,52 L78,55 L57,55 Z"/>
 
 </vector>
