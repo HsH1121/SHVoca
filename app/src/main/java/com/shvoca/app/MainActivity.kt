@@ -3,6 +3,7 @@ package com.shvoca.app
 import android.graphics.Bitmap
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.fillMaxSize
@@ -43,13 +44,18 @@ class MainActivity : ComponentActivity() {
                         var cropBitmap   by remember { mutableStateOf<Bitmap?>(null) }
 
                         when (screen) {
-                            Screen.Language -> LanguageSelectScreen(
-                                canWrite = canWrite,
-                                onLanguageSelected = {
-                                    language = it
-                                    screen = Screen.WordList
-                                }
-                            )
+                            Screen.Language -> {
+                                // 루트(단어장 선택) 화면에서 뒤로가기를 누르면 태스크를 recents에서도 제거해
+                                // 앱을 완전히 종료한 것과 같은 상태로 끝낸다.
+                                BackHandler { finishAndRemoveTask() }
+                                LanguageSelectScreen(
+                                    canWrite = canWrite,
+                                    onLanguageSelected = {
+                                        language = it
+                                        screen = Screen.WordList
+                                    }
+                                )
+                            }
                             Screen.WordList -> WordListScreen(
                                 language = language,
                                 canWrite = canWrite,
