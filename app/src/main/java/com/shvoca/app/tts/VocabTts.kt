@@ -104,10 +104,13 @@ class VocabTts(private val engine: TextToSpeech) {
 
 private const val GOOGLE_TTS_ENGINE = "com.google.android.tts"
 
+class VocabTtsState(val tts: VocabTts?, val usingFallbackEngine: Boolean)
+
 @Composable
-fun rememberVocabTts(): VocabTts? {
+fun rememberVocabTts(): VocabTtsState {
     val context = LocalContext.current
     var tts by remember { mutableStateOf<VocabTts?>(null) }
+    var usingFallbackEngine by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         var engine: TextToSpeech? = null
@@ -119,6 +122,7 @@ fun rememberVocabTts(): VocabTts? {
         fun onInit(status: Int) {
             if (status == TextToSpeech.SUCCESS) {
                 tts = VocabTts(engine!!)
+                if (fellBack) usingFallbackEngine = true
             } else if (!fellBack) {
                 fellBack = true
                 engine = TextToSpeech(context, ::onInit)
@@ -134,5 +138,5 @@ fun rememberVocabTts(): VocabTts? {
         }
     }
 
-    return tts
+    return VocabTtsState(tts, usingFallbackEngine)
 }

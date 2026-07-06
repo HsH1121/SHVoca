@@ -70,8 +70,12 @@ fun VocabCardScreen(language: String, startIndex: Int = 0, shuffled: Boolean = f
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val tts = rememberVocabTts()
+    val ttsState = rememberVocabTts()
+    val tts = ttsState.tts
     val db = remember { VocabDatabase.getInstance(context.applicationContext) }
+    // `language`는 실제로 단어장 이름(book.name)이라 TTS용 언어 종류(languageType)를 책에서 조회한다.
+    val book by db.vocabDao().getBookByName(language).collectAsState(initial = null)
+    val languageType = book?.languageType ?: language
     val allWords by db.vocabDao().getByLanguage(language).collectAsState(initial = emptyList())
     val baseWords = remember(allWords, wordIds) {
         if (wordIds == null) allWords
@@ -115,7 +119,7 @@ fun VocabCardScreen(language: String, startIndex: Int = 0, shuffled: Boolean = f
         val d = (intervalValues[intervalIndex] * 1000).toLong()
         val rate = speedValues[speedIndex]
 
-        tts?.speakWordAndAwaitDone(word.word, word.reading, language, rate)
+        tts?.speakWordAndAwaitDone(word.word, word.reading, languageType, rate)
         delay(d)
         flipped = true
         tts?.speakMeaningAndAwaitDone(word.meaning, rate)
@@ -213,7 +217,8 @@ fun VocabCardScreen(language: String, startIndex: Int = 0, shuffled: Boolean = f
                     onToggleBookmark = {
                         scope.launch { db.vocabDao().setBookmarked(word.id, !word.bookmarked) }
                     },
-                    onSpeakWord = { tts?.speakWord(word.word, word.reading, language, speedValues[speedIndex]) }
+                    onSpeakWord = { tts?.speakWord(word.word, word.reading, languageType, speedValues[speedIndex]) },
+                    showGoogleTtsHint = ttsState.usingFallbackEngine
                 ) }
             }
         }
@@ -408,7 +413,8 @@ private fun FlipCard(
     onClick: () -> Unit,
     onSaveMemo: (String) -> Unit,
     onToggleBookmark: () -> Unit,
-    onSpeakWord: () -> Unit
+    onSpeakWord: () -> Unit,
+    showGoogleTtsHint: Boolean = false
 ) {
     val rotation by animateFloatAsState(
         targetValue = if (flipped) 180f else 0f,
@@ -460,12 +466,22 @@ private fun FlipCard(
                     .align(Alignment.TopEnd)
                     .padding(16.dp)
             )
-            SpeakerButton(
-                onClick = onSpeakWord,
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(16.dp)
-            )
+            ) {
+                if (showGoogleTtsHint) {
+                    Text(
+                        "Google TTS 설치 시 더 정확한 발음",
+                        color = Muted,
+                        fontSize = 10.sp,
+                        modifier = Modifier.padding(end = 6.dp)
+                    )
+                }
+                SpeakerButton(onClick = onSpeakWord)
+            }
         } else {
             Box(
                 modifier = Modifier
