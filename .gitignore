@@ -12,3 +12,5 @@ app/release
 local.properties
 /app/google-services.json
 /keystore/
+
+.claude/

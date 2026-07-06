@@ -20,11 +20,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
+import kotlin.coroutines.coroutineContext
 import kotlin.coroutines.resume
 import kotlin.math.min
 
@@ -169,7 +171,7 @@ class VocabTts(private val context: Context, private val engine: TextToSpeech) {
     private suspend fun speakAndAwait(text: String, locale: Locale) {
         if (text.isBlank()) return
         val wav = withContext(Dispatchers.IO) { synthesizeToWav(text, locale) } ?: return
-        withContext(Dispatchers.Default) { playAndAwaitDone(wav) }
+        withContext(Dispatchers.IO) { playAndAwaitDone(wav) }
     }
 
     private suspend fun synthesizeToWav(text: String, locale: Locale): WavAudio? {
@@ -202,6 +204,12 @@ class VocabTts(private val context: Context, private val engine: TextToSpeech) {
         if (bytesPerFrame == 0 || wav.pcm.isEmpty()) return
         val totalFrames = wav.pcm.size / bytesPerFrame
 
+        // MODE_STREAM을 쓴다. MODE_STATIC 트랙은 재생 중 setPlaybackParams(배속 변경)를 호출하면
+        // 재생 위치가 버퍼 맨 앞으로 리셋돼 처음부터 다시 재생되기 때문이다. STREAM 모드는 재생 중
+        // 배속을 바꿔도 현재 위치에서 속도만 바뀐다.
+        val minBuf = AudioTrack.getMinBufferSize(wav.sampleRate, channelConfig, encoding)
+        val bufferSize = if (minBuf > 0) minBuf * 2 else bytesPerFrame * wav.sampleRate
+
         val track = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -216,16 +224,24 @@ class VocabTts(private val context: Context, private val engine: TextToSpeech) {
                     .setChannelMask(channelConfig)
                     .build()
             )
-            .setBufferSizeInBytes(wav.pcm.size)
-            .setTransferMode(AudioTrack.MODE_STATIC)
+            .setBufferSizeInBytes(bufferSize)
+            .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
 
         try {
-            track.write(wav.pcm, 0, wav.pcm.size)
             track.playbackParams = PlaybackParams().setSpeed(currentSpeed).setPitch(1f)
             activeTrack = track
             track.play()
-            while (track.playState == AudioTrack.PLAYSTATE_PLAYING && track.playbackHeadPosition < totalFrames) {
+            // write는 블로킹이므로(내부 버퍼가 빌 때까지 대기) IO 디스패처에서 호출된다.
+            var offset = 0
+            while (offset < wav.pcm.size && coroutineContext.isActive) {
+                val n = track.write(wav.pcm, offset, wav.pcm.size - offset)
+                if (n <= 0) break
+                offset += n
+            }
+            // 마지막까지 써넣은 뒤, 내부 버퍼에 남은 오디오가 다 재생될 때까지 대기한다.
+            while (track.playState == AudioTrack.PLAYSTATE_PLAYING &&
+                track.playbackHeadPosition < totalFrames && coroutineContext.isActive) {
                 delay(20)
             }
         } finally {
