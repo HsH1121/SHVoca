@@ -8,7 +8,7 @@ data class VocabWord(
     @PrimaryKey(autoGenerate = true) val id: Int = 0,
     val language: String,
     val word: String,
-    val furigana: String?,
+    val reading: String?,
     val meaning: String,
     val bookmarked: Boolean = false,
     val variant: String? = null,

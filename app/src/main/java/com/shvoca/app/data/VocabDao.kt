@@ -32,8 +32,8 @@ abstract class VocabDao {
     @Query("UPDATE vocab_words SET memo = :memo WHERE id = :id")
     abstract suspend fun setMemo(id: Int, memo: String)
 
-    @Query("UPDATE vocab_words SET word = :word, furigana = :furigana, meaning = :meaning, variant = :variant WHERE id = :id")
-    abstract suspend fun updateWord(id: Int, word: String, furigana: String?, meaning: String, variant: String)
+    @Query("UPDATE vocab_words SET word = :word, reading = :reading, meaning = :meaning, variant = :variant WHERE id = :id")
+    abstract suspend fun updateWord(id: Int, word: String, reading: String?, meaning: String, variant: String)
 
     @Query("DELETE FROM vocab_words WHERE id = :id")
     abstract suspend fun deleteWord(id: Int)

@@ -4,14 +4,15 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 // 단어장 내보내기/가져오기. 별도 라이브러리 없이 안드로이드 내장 org.json만 사용한다.
-// 포맷: { version, books: [ { name, languageType, hideMode, words: [ { word, furigana, meaning, variant, memo, bookmarked } ] } ] }
+// 포맷: { version, books: [ { name, languageType, hideMode, words: [ { word, reading, meaning, variant, memo, bookmarked } ] } ] }
 // v1은 원문 필드 키가 "kanji"였다 — 하위 호환을 위해 가져오기 시 "word"가 없으면 "kanji"를 읽는다.
+// v2는 읽기 필드 키가 "furigana"였다 — 하위 호환을 위해 가져오기 시 "reading"이 없으면 "furigana"를 읽는다.
 
-private const val BACKUP_VERSION = 2
+private const val BACKUP_VERSION = 3
 
 data class BackupWord(
     val word: String,
-    val furigana: String?,
+    val reading: String?,
     val meaning: String,
     val variant: String,
     val memo: String,
@@ -68,7 +69,7 @@ suspend fun exportVocabToJson(dao: VocabDao): String {
             wordsJson.put(
                 JSONObject().apply {
                     put("word", word.word)
-                    put("furigana", word.furigana ?: "")
+                    put("reading", word.reading ?: "")
                     put("meaning", word.meaning)
                     put("variant", word.variant ?: "")
                     put("memo", word.memo)
@@ -102,7 +103,7 @@ fun parseBackupJson(json: String): List<BackupBook> {
             val w = wordsJson.getJSONObject(j)
             BackupWord(
                 word = if (w.has("word")) w.getString("word") else w.getString("kanji"),
-                furigana = w.optString("furigana", "").ifBlank { null },
+                reading = (if (w.has("reading")) w.optString("reading", "") else w.optString("furigana", "")).ifBlank { null },
                 meaning = w.getString("meaning"),
                 variant = w.optString("variant", ""),
                 memo = w.optString("memo", ""),
@@ -175,7 +176,7 @@ suspend fun applyImport(
 private fun BackupWord.toVocabWord(language: String) = VocabWord(
     language = language,
     word = word,
-    furigana = furigana,
+    reading = reading,
     meaning = meaning,
     bookmarked = bookmarked,
     variant = variant.ifBlank { null },

@@ -53,7 +53,7 @@ private fun makeMC(word: VocabWord, allWords: List<VocabWord>): Question {
 }
 
 private fun buildQuestions(words: List<VocabWord>, mode: TestMode): List<Question> = when (mode) {
-    TestMode.Write -> words.filter { !it.furigana.isNullOrBlank() }.shuffled().map { Question(it, QType.Write) }
+    TestMode.Write -> words.filter { !it.reading.isNullOrBlank() }.shuffled().map { Question(it, QType.Write) }
     TestMode.MC    -> words.shuffled().map { makeMC(it, words) }
 }
 
@@ -77,7 +77,7 @@ fun TestScreen(language: String, onBack: () -> Unit) {
     var selectedMode by remember { mutableStateOf<TestMode?>(null) }
     // 후리가나 쓰기 모드는 후리가나가 없는 단어로는 채점할 수 없으므로 제외한다.
     val activeWords = remember(testWords, selectedMode) {
-        if (selectedMode == TestMode.Write) testWords.filter { !it.furigana.isNullOrBlank() } else testWords
+        if (selectedMode == TestMode.Write) testWords.filter { !it.reading.isNullOrBlank() } else testWords
     }
     var questions    by remember { mutableStateOf<List<Question>>(emptyList()) }
     var qIndex       by remember { mutableStateOf(0) }
@@ -384,10 +384,10 @@ private fun WriteQuestion(
     var input    by remember { mutableStateOf("") }
     var answered by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
-    val furiganaList = remember(question.word.furigana) {
-        question.word.furigana.orEmpty().split("|").map { it.trim() }.filter { it.isNotEmpty() }
+    val readingList = remember(question.word.reading) {
+        question.word.reading.orEmpty().split("|").map { it.trim() }.filter { it.isNotEmpty() }
     }
-    val isCorrect = input.trim() in furiganaList
+    val isCorrect = input.trim() in readingList
 
     Column(
         modifier = Modifier
@@ -462,7 +462,7 @@ private fun WriteQuestion(
             ) { Text("확인", fontWeight = FontWeight.Bold) }
         } else {
             Text(
-                if (isCorrect) "정답!" else "오답  ·  정답: ${furiganaList.joinToString(" / ")}",
+                if (isCorrect) "정답!" else "오답  ·  정답: ${readingList.joinToString(" / ")}",
                 color = if (isCorrect) Color(0xFF4CAF50) else Red,
                 fontSize = 14.sp, fontWeight = FontWeight.Bold
             )
@@ -519,7 +519,7 @@ private fun TestResult(
                     Text(word.word, color = Ink, fontSize = 18.sp,
                         fontWeight = FontWeight.Bold, modifier = Modifier.width(76.dp))
                     Text(
-                        word.furigana.orEmpty().split("|").map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" / "),
+                        word.reading.orEmpty().split("|").map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" / "),
                         color = Red, fontSize = 13.sp,
                         modifier = Modifier.weight(1f)
                     )

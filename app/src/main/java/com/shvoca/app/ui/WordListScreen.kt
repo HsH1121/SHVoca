@@ -327,15 +327,15 @@ fun WordListScreen(
         AddWordDialog(
             languageType = book?.languageType ?: "일본어",
             initialWord = target.word,
-            initialFurigana = target.furigana ?: "",
+            initialReading = target.reading ?: "",
             initialMeaning = target.meaning,
             initialVariant = target.variant ?: "",
             title = "단어 수정",
             confirmLabel = "수정",
             onDismiss = { editTarget = null },
-            onConfirm = { word, furigana, meaning, variant ->
+            onConfirm = { word, reading, meaning, variant ->
                 scope.launch {
-                    db.vocabDao().updateWord(target.id, word, furigana.ifBlank { null }, meaning, variant)
+                    db.vocabDao().updateWord(target.id, word, reading.ifBlank { null }, meaning, variant)
                 }
                 editTarget = null
             }
@@ -347,14 +347,14 @@ fun WordListScreen(
             languageType = book!!.languageType,
             onDismiss = { showAddDialog = false },
             onPhotoAdd = { showPhotoSheet = true },
-            onConfirm = { word, furigana, meaning, variant ->
+            onConfirm = { word, reading, meaning, variant ->
                 scope.launch {
                     db.vocabDao().insertAll(
                         listOf(
                             VocabWord(
                                 language = language,
                                 word = word,
-                                furigana = furigana.ifBlank { null },
+                                reading = reading.ifBlank { null },
                                 meaning = meaning,
                                 variant = variant
                             )
@@ -426,21 +426,21 @@ private fun FilterTab(label: String, selected: Boolean, onClick: () -> Unit) {
 private fun AddWordDialog(
     languageType: String,
     initialWord: String = "",
-    initialFurigana: String = "",
+    initialReading: String = "",
     initialMeaning: String = "",
     initialVariant: String = "",
     title: String = "단어 추가",
     confirmLabel: String = "추가",
     onDismiss: () -> Unit,
     onPhotoAdd: (() -> Unit)? = null,
-    onConfirm: (word: String, furigana: String, meaning: String, variant: String) -> Unit
+    onConfirm: (word: String, reading: String, meaning: String, variant: String) -> Unit
 ) {
     var original by remember { mutableStateOf(initialWord) }
     var readings by remember {
         mutableStateOf(
             if (languageType == "일본어")
-                initialFurigana.split("|").map { it.trim() }.filter { it.isNotEmpty() }.ifEmpty { listOf("") }
-            else listOf(initialFurigana)
+                initialReading.split("|").map { it.trim() }.filter { it.isNotEmpty() }.ifEmpty { listOf("") }
+            else listOf(initialReading)
         )
     }
     var meaning by remember { mutableStateOf(initialMeaning) }
@@ -460,7 +460,7 @@ private fun AddWordDialog(
     val showVariant = languageType == "한자" || languageType == "중국어"
     val isJapanese = languageType == "일본어"
 
-    // 후리가나/발음은 입력하지 않아도 저장할 수 있다 — 미기입 시 furigana는 null로 저장된다.
+    // 후리가나/발음은 입력하지 않아도 저장할 수 있다 — 미기입 시 reading은 null로 저장된다.
     val canSave = original.isNotBlank() && meaning.isNotBlank() &&
             (!showVariant || variant.isNotBlank())
 
@@ -582,8 +582,8 @@ private fun AddWordDialog(
                     Spacer(Modifier.width(4.dp))
                     Button(
                         onClick = {
-                            val furigana = readings.map { it.trim() }.filter { it.isNotEmpty() }.joinToString("|")
-                            onConfirm(original.trim(), furigana, meaning.trim(), variant.trim())
+                            val reading = readings.map { it.trim() }.filter { it.isNotEmpty() }.joinToString("|")
+                            onConfirm(original.trim(), reading, meaning.trim(), variant.trim())
                         },
                         enabled = canSave,
                         shape = RoundedCornerShape(10.dp),

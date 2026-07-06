@@ -64,7 +64,7 @@ import java.net.URL
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-private data class ParsedWord(val word: String, val furigana: String, val meaning: String, val variant: String? = null)
+private data class ParsedWord(val word: String, val reading: String, val meaning: String, val variant: String? = null)
 
 // 원본 사진 위에서 사용자가 손으로 칠한(드래그) 영역과 겹치는지 판정하는 단위 — 줄(Line) 단위로 자른다.
 data class OcrChunk(val text: String, val box: Rect)
@@ -197,15 +197,15 @@ private suspend fun parseWithBackend(languageType: String, ocrText: String): Lis
             val arr = JSONObject(raw).getJSONArray("words")
             (0 until arr.length()).map { i ->
                 val obj = arr.getJSONObject(i)
-                val furiganaArr = obj.optJSONArray("furigana")
-                val furigana = (0 until (furiganaArr?.length() ?: 0))
-                    .mapNotNull { furiganaArr?.optString(it)?.takeIf { s -> s.isNotBlank() } }
+                val readingArr = obj.optJSONArray("reading")
+                val reading = (0 until (readingArr?.length() ?: 0))
+                    .mapNotNull { readingArr?.optString(it)?.takeIf { s -> s.isNotBlank() } }
                     .joinToString("|")
                 ParsedWord(
-                    word     = obj.optString("word"),
-                    furigana = furigana,
-                    meaning  = obj.optString("meaning"),
-                    variant  = obj.optString("variant").ifBlank { null }
+                    word    = obj.optString("word"),
+                    reading = reading,
+                    meaning = obj.optString("meaning"),
+                    variant = obj.optString("variant").ifBlank { null }
                 )
             }.filter { it.word.isNotBlank() || it.meaning.isNotBlank() }
         } catch (e: Exception) {
@@ -349,7 +349,7 @@ fun PhotoAreaSelectScreen(
             try {
                 val words = parseWithBackend(languageType, ocrText)
                 if (words.isEmpty()) { errorMsg = "단어를 파싱하지 못했습니다."; isParsing = false; return@launch }
-                onParsed(languageType, words.map { DraftWord(it.word, it.furigana, it.meaning, it.variant) })
+                onParsed(languageType, words.map { DraftWord(it.word, it.reading, it.meaning, it.variant) })
             } catch (e: Exception) {
                 errorMsg = e.message ?: "오류가 발생했습니다."
                 isParsing = false

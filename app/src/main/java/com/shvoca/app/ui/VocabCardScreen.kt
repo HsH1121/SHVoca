@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.shvoca.app.data.VocabDatabase
 import com.shvoca.app.data.VocabWord
+import com.shvoca.app.tts.rememberVocabTts
 import com.shvoca.app.ui.theme.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -69,6 +70,7 @@ fun VocabCardScreen(language: String, startIndex: Int = 0, shuffled: Boolean = f
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val tts = rememberVocabTts()
     val db = remember { VocabDatabase.getInstance(context.applicationContext) }
     val allWords by db.vocabDao().getByLanguage(language).collectAsState(initial = emptyList())
     val baseWords = remember(allWords, wordIds) {
@@ -106,11 +108,17 @@ fun VocabCardScreen(language: String, startIndex: Int = 0, shuffled: Boolean = f
         backPos = pos
     }
 
-    LaunchedEffect(autoPlay, pos, intervalIndex) {
+    LaunchedEffect(autoPlay, pos, intervalIndex, speedIndex) {
         if (!autoPlay) return@LaunchedEffect
+        if (baseWords.isEmpty() || indexOrder.isEmpty() || pos !in indexOrder.indices) return@LaunchedEffect
+        val word = baseWords[indexOrder[pos]]
         val d = (intervalValues[intervalIndex] * 1000).toLong()
+        val rate = speedValues[speedIndex]
+
+        tts?.speakWord(word.word, word.reading, language, rate)
         delay(d)
         flipped = true
+        tts?.speakMeaning(word.meaning, rate)
         delay(d)
         if (pos < indexOrder.size - 1) {
             moveDirection = 1
@@ -204,7 +212,8 @@ fun VocabCardScreen(language: String, startIndex: Int = 0, shuffled: Boolean = f
                     },
                     onToggleBookmark = {
                         scope.launch { db.vocabDao().setBookmarked(word.id, !word.bookmarked) }
-                    }
+                    },
+                    onSpeakWord = { tts?.speakWord(word.word, word.reading, language, speedValues[speedIndex]) }
                 ) }
             }
         }
@@ -304,7 +313,7 @@ fun VocabCardScreen(language: String, startIndex: Int = 0, shuffled: Boolean = f
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
                         ) {
-                            if (!autoPlay) flipped = false
+                            if (!autoPlay) flipped = false else tts?.stop()
                             autoPlay = !autoPlay
                         },
                     contentAlignment = Alignment.Center
@@ -398,7 +407,8 @@ private fun FlipCard(
     flipped: Boolean,
     onClick: () -> Unit,
     onSaveMemo: (String) -> Unit,
-    onToggleBookmark: () -> Unit
+    onToggleBookmark: () -> Unit,
+    onSpeakWord: () -> Unit
 ) {
     val rotation by animateFloatAsState(
         targetValue = if (flipped) 180f else 0f,
@@ -448,6 +458,12 @@ private fun FlipCard(
                 onToggle = onToggleBookmark,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
+                    .padding(16.dp)
+            )
+            SpeakerButton(
+                onClick = onSpeakWord,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
                     .padding(16.dp)
             )
         } else {
@@ -513,9 +529,9 @@ private fun BackFace(word: VocabWord, onSaveMemo: (String) -> Unit) {
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(word.word, color = Ink, fontSize = 32.sp, fontWeight = FontWeight.Bold)
-            if (!word.furigana.isNullOrBlank()) {
+            if (!word.reading.isNullOrBlank()) {
                 Text(
-                    word.furigana,
+                    word.reading,
                     color = Red,
                     fontSize = 30.sp,
                     fontWeight = FontWeight.Bold,
@@ -587,6 +603,18 @@ private fun BookmarkButton(bookmarked: Boolean, onToggle: () -> Unit, modifier: 
                 indication = null
             ) { onToggle() }
     )
+}
+
+@Composable
+private fun SpeakerButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    IconButton(onClick = onClick, modifier = modifier) {
+        Icon(
+            painter = painterResource(R.drawable.ic_volume),
+            contentDescription = "발음 듣기",
+            tint = Muted,
+            modifier = Modifier.size(22.dp)
+        )
+    }
 }
 
 @Composable

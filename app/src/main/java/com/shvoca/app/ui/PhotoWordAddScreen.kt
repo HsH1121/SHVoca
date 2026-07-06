@@ -80,11 +80,11 @@ import kotlin.math.roundToInt
 // 목록을 뽑아준다. 이전 OCR 기반 파이프라인은 ui/legacyocr/LegacyOcrPhotoAddScreen.kt에
 // 보존되어 있다(현재는 어디에서도 연결하지 않음).
 
-private data class ParsedWord(val word: String, val furigana: String, val meaning: String, val variant: String? = null)
+private data class ParsedWord(val word: String, val reading: String, val meaning: String, val variant: String? = null)
 
 // 검토 화면에서 편집 중인 단어 한 건. variant(간체/번체)는 Gemini가 판단해서 채워주고,
 // 구분이 없거나 애매한 경우 null로 둔다 — MainActivity가 화면 간 상태로 들고 있어야 해서 private로 두지 않는다.
-data class DraftWord(val word: String, val furigana: String, val meaning: String, val variant: String? = null)
+data class DraftWord(val word: String, val reading: String, val meaning: String, val variant: String? = null)
 
 private fun createImageUri(context: Context): Uri {
     val dir = File(context.cacheDir, "images").also { it.mkdirs() }
@@ -154,15 +154,15 @@ private suspend fun parseImageWithBackend(languageType: String, bitmap: Bitmap):
             val arr = JSONObject(raw).getJSONArray("words")
             (0 until arr.length()).map { i ->
                 val obj = arr.getJSONObject(i)
-                val furiganaArr = obj.optJSONArray("furigana")
-                val furigana = (0 until (furiganaArr?.length() ?: 0))
-                    .mapNotNull { furiganaArr?.optString(it)?.takeIf { s -> s.isNotBlank() } }
+                val readingArr = obj.optJSONArray("reading")
+                val reading = (0 until (readingArr?.length() ?: 0))
+                    .mapNotNull { readingArr?.optString(it)?.takeIf { s -> s.isNotBlank() } }
                     .joinToString("|")
                 ParsedWord(
-                    word     = obj.optString("word"),
-                    furigana = furigana,
-                    meaning  = obj.optString("meaning"),
-                    variant  = obj.optString("variant").ifBlank { null }
+                    word    = obj.optString("word"),
+                    reading = reading,
+                    meaning = obj.optString("meaning"),
+                    variant = obj.optString("variant").ifBlank { null }
                 )
             }.filter { it.word.isNotBlank() || it.meaning.isNotBlank() }
         } catch (e: Exception) {
@@ -348,7 +348,7 @@ fun PhotoCropScreen(
                 }
                 val words = parseImageWithBackend(languageType, cropped)
                 if (words.isEmpty()) { errorMsg = "단어를 파싱하지 못했습니다."; isParsing = false; return@launch }
-                onParsed(languageType, words.map { DraftWord(it.word, it.furigana, it.meaning, it.variant) })
+                onParsed(languageType, words.map { DraftWord(it.word, it.reading, it.meaning, it.variant) })
             } catch (e: Exception) {
                 errorMsg = e.message ?: "오류가 발생했습니다."
                 isParsing = false
@@ -824,7 +824,7 @@ fun PhotoWordReviewScreen(
             onClick = {
                 val toInsert = editWords.zip(selected)
                     .filter { (_, sel) -> sel }
-                    .map { (w, _) -> VocabWord(language = language, word = w.word, furigana = w.furigana.ifBlank { null }, meaning = w.meaning, variant = w.variant) }
+                    .map { (w, _) -> VocabWord(language = language, word = w.word, reading = w.reading.ifBlank { null }, meaning = w.meaning, variant = w.variant) }
                 scope.launch {
                     db.vocabDao().insertAll(toInsert)
                     onBack()
@@ -854,14 +854,14 @@ private fun ParsedWordCard(
     var readings by remember {
         mutableStateOf(
             if (isJapanese)
-                word.furigana.split("|").map { it.trim() }.filter { it.isNotEmpty() }.ifEmpty { listOf("") }
-            else listOf(word.furigana)
+                word.reading.split("|").map { it.trim() }.filter { it.isNotEmpty() }.ifEmpty { listOf("") }
+            else listOf(word.reading)
         )
     }
 
     fun notifyReadings(newReadings: List<String>) {
         readings = newReadings
-        onChange(word.copy(furigana = newReadings.map { it.trim() }.filter { it.isNotEmpty() }.joinToString("|")))
+        onChange(word.copy(reading = newReadings.map { it.trim() }.filter { it.isNotEmpty() }.joinToString("|")))
     }
 
     Row(
@@ -928,7 +928,7 @@ private fun ParsedWordCard(
                     }
                 }
             } else {
-                WordField(label2, word.furigana) { onChange(word.copy(furigana = it)) }
+                WordField(label2, word.reading) { onChange(word.copy(reading = it)) }
             }
             WordField("뜻", word.meaning) { onChange(word.copy(meaning = it)) }
             if (showVariant) {
