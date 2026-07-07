@@ -56,6 +56,7 @@ import com.shvoca.app.data.VocabDatabase
 import com.shvoca.app.data.VocabWord
 import com.shvoca.app.tts.rememberVocabTts
 import com.shvoca.app.ui.theme.*
+import com.shvoca.app.util.CardPlaybackPrefs
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -92,12 +93,19 @@ fun VocabCardScreen(language: String, startIndex: Int = 0, shuffled: Boolean = f
     var pendingFlip by remember { mutableStateOf(false) }
     var moveDirection by remember { mutableStateOf(1) }
     var autoPlay by remember { mutableStateOf(false) }
-    var intervalIndex by remember { mutableStateOf(3) }
-    var speedIndex by remember { mutableStateOf(2) }
     val intervalValues = floatArrayOf(0.5f, 1.0f, 1.5f, 2.0f, 2.5f, 3.0f)
     // 기기(예: 삼성)가 AudioTrack 배속을 1.5x 근처로 하드 캡하는 경우가 있어, 슬라이더는 1.5x까지만
     // 두고 대신 0.25 간격으로 세분화한다. 0.25x는 발음이 뭉개져 제외. 기본값은 1.0x(index 2).
     val speedValues    = floatArrayOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f)
+    // 배속/간격은 화면을 나갔다 들어와도 마지막으로 쓰던 값이 유지되도록 저장해 둔다.
+    var intervalIndex by remember {
+        mutableStateOf(CardPlaybackPrefs.getIntervalIndex(context, 3).coerceIn(0, intervalValues.lastIndex))
+    }
+    var speedIndex by remember {
+        mutableStateOf(CardPlaybackPrefs.getSpeedIndex(context, 2).coerceIn(0, speedValues.lastIndex))
+    }
+    LaunchedEffect(intervalIndex) { CardPlaybackPrefs.setIntervalIndex(context, intervalIndex) }
+    LaunchedEffect(speedIndex) { CardPlaybackPrefs.setSpeedIndex(context, speedIndex) }
 
     LaunchedEffect(baseWords.size) {
         if (baseWords.isNotEmpty() && indexOrder.isEmpty()) {
@@ -176,6 +184,32 @@ fun VocabCardScreen(language: String, startIndex: Int = 0, shuffled: Boolean = f
         Spacer(Modifier.height(18.dp))
         Box(modifier = Modifier.padding(horizontal = 20.dp)) {
             ProgressBar(current = pos + 1, total = indexOrder.size)
+        }
+
+        // 이 기기에서 음성 엔진을 아예 못 쓰거나, 특정 단어 발음 합성/재생이 실패했을 때
+        // 아무 소리도 안 나고 끝나지 않도록 짧게 안내 문구를 띄운다.
+        val ttsBannerMessage = when {
+            ttsState.unavailable -> "이 기기에서는 발음 재생을 사용할 수 없습니다"
+            ttsState.lastError != null -> ttsState.lastError
+            else -> null
+        }
+        LaunchedEffect(ttsState.lastError) {
+            if (ttsState.lastError != null) {
+                delay(2500L)
+                ttsState.clearError()
+            }
+        }
+        if (ttsBannerMessage != null) {
+            Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp)) {
+                Text(
+                    ttsBannerMessage,
+                    color = Red,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
 
         Spacer(Modifier.height(20.dp))

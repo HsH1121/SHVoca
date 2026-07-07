@@ -97,7 +97,11 @@ private fun parseWav(bytes: ByteArray): WavAudio? {
     return WavAudio(bytes.copyOfRange(dataOffset, end), sampleRate, channelCount, bitsPerSample)
 }
 
-class VocabTts(private val context: Context, private val engine: TextToSpeech) {
+class VocabTts(
+    private val context: Context,
+    private val engine: TextToSpeech,
+    private val onSynthesisError: (String) -> Unit = {}
+) {
     private var utteranceSeq = 0
     private val waiters = mutableMapOf<String, CancellableContinuation<Unit>>()
     private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
@@ -178,22 +182,32 @@ class VocabTts(private val context: Context, private val engine: TextToSpeech) {
 
     private suspend fun synthesizeToWav(text: String, locale: Locale): WavAudio? {
         val result = engine.setLanguage(locale)
-        if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) return null
+        if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
+            onSynthesisError("이 언어는 현재 음성 엔진에서 지원되지 않습니다")
+            return null
+        }
 
         val file = File.createTempFile("vocab_tts_${utteranceSeq++}_", ".wav", context.cacheDir)
         val utteranceId = file.name
         try {
+            var synthesisFailed = false
             suspendCancellableCoroutine<Unit> { cont ->
                 waiters[utteranceId] = cont
                 cont.invokeOnCancellation { waiters.remove(utteranceId) }
                 val queued = engine.synthesizeToFile(text, null, file, utteranceId)
                 if (queued == TextToSpeech.ERROR) {
+                    synthesisFailed = true
                     waiters.remove(utteranceId)
                     if (cont.isActive) cont.resume(Unit)
                 }
             }
-            if (!file.exists() || file.length() == 0L) return null
-            return parseWav(file.readBytes())
+            if (synthesisFailed || !file.exists() || file.length() == 0L) {
+                onSynthesisError("발음을 재생하지 못했습니다")
+                return null
+            }
+            val wav = parseWav(file.readBytes())
+            if (wav == null) onSynthesisError("발음을 재생하지 못했습니다")
+            return wav
         } finally {
             file.delete()
         }
@@ -260,13 +274,23 @@ class VocabTts(private val context: Context, private val engine: TextToSpeech) {
 
 private const val GOOGLE_TTS_ENGINE = "com.google.android.tts"
 
-class VocabTtsState(val tts: VocabTts?, val usingFallbackEngine: Boolean)
+class VocabTtsState(
+    val tts: VocabTts?,
+    val usingFallbackEngine: Boolean,
+    // 구글 TTS/기기 기본 엔진이 모두 초기화에 실패해 음성 재생 자체를 쓸 수 없는 경우.
+    val unavailable: Boolean,
+    // 특정 단어 합성/재생 실패 시 잠깐 보여줄 메시지. clearError()로 직접 닫는다.
+    val lastError: String?,
+    val clearError: () -> Unit
+)
 
 @Composable
 fun rememberVocabTts(): VocabTtsState {
     val context = LocalContext.current
     var tts by remember { mutableStateOf<VocabTts?>(null) }
     var usingFallbackEngine by remember { mutableStateOf(false) }
+    var unavailable by remember { mutableStateOf(false) }
+    var lastError by remember { mutableStateOf<String?>(null) }
 
     DisposableEffect(Unit) {
         var engine: TextToSpeech? = null
@@ -278,12 +302,15 @@ fun rememberVocabTts(): VocabTtsState {
         // 엔진을 우선 사용하고, 기기에 설치돼 있지 않을 때만 기본 엔진으로 폴백한다.
         fun onInit(status: Int) {
             if (status == TextToSpeech.SUCCESS) {
-                vocabTts = VocabTts(context.applicationContext, engine!!)
+                vocabTts = VocabTts(context.applicationContext, engine!!) { message -> lastError = message }
                 tts = vocabTts
                 if (fellBack) usingFallbackEngine = true
             } else if (!fellBack) {
                 fellBack = true
                 engine = TextToSpeech(context, ::onInit)
+            } else {
+                // 폴백 엔진마저 초기화에 실패 — 이 기기에서는 음성 재생을 아예 쓸 수 없다.
+                unavailable = true
             }
         }
 
@@ -297,5 +324,5 @@ fun rememberVocabTts(): VocabTtsState {
         }
     }
 
-    return VocabTtsState(tts, usingFallbackEngine)
+    return VocabTtsState(tts, usingFallbackEngine, unavailable, lastError) { lastError = null }
 }
