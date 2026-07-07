@@ -375,7 +375,7 @@ fun VocabCardScreen(language: String, startIndex: Int = 0, shuffled: Boolean = f
                 }
             }
 
-            // 배율
+            // 배속
             Row(
                 modifier = Modifier
                     .weight(1f)
@@ -386,7 +386,7 @@ fun VocabCardScreen(language: String, startIndex: Int = 0, shuffled: Boolean = f
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("배율 ", color = Muted, fontSize = 13.sp)
+                Text("배속 ", color = Muted, fontSize = 13.sp)
                 Text(
                     speedValues[speedIndex].let { if (it % 1f == 0f) "x${it.toInt()}" else "x${it}" },
                     color = Ink, fontSize = 13.sp
