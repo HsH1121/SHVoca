@@ -10,7 +10,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
-@Database(entities = [VocabWord::class, VocabBook::class, UserProfile::class, LoginLog::class], version = 13)
+@Database(entities = [VocabWord::class, VocabBook::class, UserProfile::class, LoginLog::class], version = 14)
 abstract class VocabDatabase : RoomDatabase() {
     abstract fun vocabDao(): VocabDao
 
@@ -193,10 +193,26 @@ abstract class VocabDatabase : RoomDatabase() {
             }
         }
 
+        // 단어 목록 화면에서 사용자가 직접 순서를 바꿀 수 있게 정렬 전용 컬럼을 추가한다.
+        // 기존 데이터는 순서가 바뀌면 안 되므로, 같은 language 내에서 id가 자기보다 작은
+        // 행의 개수를 세는 상관 서브쿼리로 지금까지의 "ORDER BY id ASC"와 동일한 순서를
+        // sortOrder 값으로 그대로 옮겨 담는다.
+        private val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE vocab_words ADD COLUMN sortOrder INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("""
+                    UPDATE vocab_words SET sortOrder = (
+                        SELECT COUNT(*) FROM vocab_words AS v2
+                        WHERE v2.language = vocab_words.language AND v2.id < vocab_words.id
+                    )
+                """)
+            }
+        }
+
         fun getInstance(context: Context): VocabDatabase =
             INSTANCE ?: synchronized(this) {
                 Room.databaseBuilder(context.applicationContext, VocabDatabase::class.java, "kanji_db")
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14)
                     .addCallback(object : Callback() {
                         override fun onCreate(db: SupportSQLiteDatabase) {
                             super.onCreate(db)

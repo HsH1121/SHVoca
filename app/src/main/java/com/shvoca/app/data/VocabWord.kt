@@ -12,7 +12,8 @@ data class VocabWord(
     val meaning: String,
     val bookmarked: Boolean = false,
     val variant: String? = null,
-    val memo: String = ""
+    val memo: String = "",
+    val sortOrder: Int = 0
 )
 
 data class LanguageSummary(val language: String, val count: Int)

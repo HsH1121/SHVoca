@@ -11,11 +11,25 @@ abstract class VocabDao {
     @Query("SELECT language, COUNT(*) as count FROM vocab_words GROUP BY language ORDER BY language ASC")
     abstract fun getLanguageSummaries(): Flow<List<LanguageSummary>>
 
-    @Query("SELECT * FROM vocab_words WHERE language = :language ORDER BY id ASC")
+    @Query("SELECT * FROM vocab_words WHERE language = :language ORDER BY sortOrder ASC, id ASC")
     abstract fun getByLanguage(language: String): Flow<List<VocabWord>>
 
-    @Query("SELECT * FROM vocab_words WHERE language = :language ORDER BY id ASC")
+    @Query("SELECT * FROM vocab_words WHERE language = :language ORDER BY sortOrder ASC, id ASC")
     abstract suspend fun getByLanguageOnce(language: String): List<VocabWord>
+
+    // 단어를 새로 추가할 때 목록 맨 끝에 붙이기 위한 다음 sortOrder 값 계산용.
+    @Query("SELECT COALESCE(MAX(sortOrder), -1) FROM vocab_words WHERE language = :language")
+    abstract suspend fun maxSortOrder(language: String): Int
+
+    @Query("UPDATE vocab_words SET sortOrder = :sortOrder WHERE id = :id")
+    abstract suspend fun setSortOrder(id: Int, sortOrder: Int)
+
+    // orderedIds는 해당 단어장의 전체 단어 id를 원하는 순서로 나열한 목록이어야 한다 —
+    // 부분 목록만 넘기면 다른 단어들과 sortOrder가 겹쳐 전체 순서가 꼬인다.
+    @Transaction
+    open suspend fun reorderWords(orderedIds: List<Int>) {
+        orderedIds.forEachIndexed { index, id -> setSortOrder(id, index) }
+    }
 
     @Query("SELECT * FROM vocab_books WHERE name = :name LIMIT 1")
     abstract fun getBookByName(name: String): Flow<VocabBook?>

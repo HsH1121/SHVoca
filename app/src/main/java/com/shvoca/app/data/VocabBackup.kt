@@ -145,7 +145,7 @@ suspend fun applyImport(
 
     for (book in preview.newBooks) {
         dao.insertBook(VocabBook(name = book.name, languageType = book.languageType, hideMode = book.hideMode))
-        dao.insertAll(book.words.map { it.toVocabWord(book.name) })
+        dao.insertAll(book.words.mapIndexed { i, w -> w.toVocabWord(book.name, i) })
         usedNames.add(book.name)
         addedBooks++
         addedWords += book.words.size
@@ -155,7 +155,8 @@ suspend fun applyImport(
         when (actions[book.name] ?: DuplicateAction.SKIP) {
             DuplicateAction.SKIP -> skippedBooks++
             DuplicateAction.MERGE -> {
-                dao.insertAll(book.words.map { it.toVocabWord(book.name) })
+                val base = dao.maxSortOrder(book.name) + 1
+                dao.insertAll(book.words.mapIndexed { i, w -> w.toVocabWord(book.name, base + i) })
                 mergedBooks++
                 mergedWords += book.words.size
             }
@@ -163,7 +164,7 @@ suspend fun applyImport(
                 val newName = nextAvailableBookName(book.name, usedNames)
                 usedNames.add(newName)
                 dao.insertBook(VocabBook(name = newName, languageType = book.languageType, hideMode = book.hideMode))
-                dao.insertAll(book.words.map { it.toVocabWord(newName) })
+                dao.insertAll(book.words.mapIndexed { i, w -> w.toVocabWord(newName, i) })
                 separatedBooks++
                 separatedWords += book.words.size
             }
@@ -173,12 +174,13 @@ suspend fun applyImport(
     return ImportSummary(addedBooks, addedWords, mergedBooks, mergedWords, separatedBooks, separatedWords, skippedBooks)
 }
 
-private fun BackupWord.toVocabWord(language: String) = VocabWord(
+private fun BackupWord.toVocabWord(language: String, sortOrder: Int) = VocabWord(
     language = language,
     word = word,
     reading = reading,
     meaning = meaning,
     bookmarked = bookmarked,
     variant = variant.ifBlank { null },
-    memo = memo
+    memo = memo,
+    sortOrder = sortOrder
 )

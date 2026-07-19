@@ -824,9 +824,14 @@ fun PhotoWordReviewScreen(
             onClick = {
                 val toInsert = editWords.zip(selected)
                     .filter { (_, sel) -> sel }
-                    .map { (w, _) -> VocabWord(language = language, word = w.word, reading = w.reading.ifBlank { null }, meaning = w.meaning, variant = w.variant) }
+                    .map { (w, _) -> w }
                 scope.launch {
-                    db.vocabDao().insertAll(toInsert)
+                    val base = db.vocabDao().maxSortOrder(language) + 1
+                    db.vocabDao().insertAll(
+                        toInsert.mapIndexed { i, w ->
+                            VocabWord(language = language, word = w.word, reading = w.reading.ifBlank { null }, meaning = w.meaning, variant = w.variant, sortOrder = base + i)
+                        }
+                    )
                     onBack()
                 }
             },

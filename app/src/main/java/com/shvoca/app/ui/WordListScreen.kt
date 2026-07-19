@@ -8,6 +8,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -26,16 +27,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.zIndex
 import com.shvoca.app.data.VocabDatabase
 import com.shvoca.app.data.VocabWord
 import com.shvoca.app.data.VocabBook
 import com.shvoca.app.ui.theme.*
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 private enum class HideMode { NONE, WORD, MEANING }
@@ -171,32 +179,221 @@ fun WordListScreen(
             }
         } else {
             val listState = rememberLazyListState()
-            Box(Modifier.weight(1f)) {
+
+            // 편집 모드에서 손으로 끌어 순서를 바꾸는 동안 보여줄 화면용 목록.
+            // 드래그 중에는 DB(displayWords)가 즉시 갱신되지 않으므로 로컬 상태로 들고 있다가
+            // 드래그가 끝나는 시점에만 DB에 반영한다.
+            var reorderList by remember { mutableStateOf(displayWords) }
+            var draggingWordId by remember { mutableStateOf<Int?>(null) }
+            // fingerOffsetY: 드래그 시작 이후 손가락이 실제로 움직인 총량. 절대 보정하지
+            // 않는, 항상 정확한 "진실"값이다 — 화면 경계나 자리 교체와 무관하게 순수하게
+            // 손가락 움직임만 누적한다.
+            var fingerOffsetY by remember { mutableStateOf(0f) }
+            // dragStartSlotTop: 드래그 시작 시점에 단어가 화면(스크롤 영역) 상에서 있던 위치.
+            var dragStartSlotTop by remember { mutableStateOf(0f) }
+            // dragOffsetY: 실제로 화면에 그릴 때/자리 교체 판정에 쓰는 값. 매번
+            // (dragStartSlotTop + fingerOffsetY)를 스크롤 영역 안쪽으로 잘라낸 뒤, 지금
+            // 단어가 놓인 자리(itemInfo.offset)와의 차이로 다시 계산한다.
+            var dragOffsetY by remember { mutableStateOf(0f) }
+
+            LaunchedEffect(displayWords) {
+                if (draggingWordId == null) reorderList = displayWords
+            }
+
+            fun commitReorder(finalList: List<IndexedValue<VocabWord>>) {
+                val filteredIds = finalList.map { it.value.id }
+                // 북마크만 보기 중이면 필터링된 부분만 순서를 바꾸고, 나머지 단어들 사이
+                // 원래 위치(전체 목록 기준 인덱스)에 다시 끼워 넣어 전체 순서를 유지한다.
+                val newFullOrder = if (showBookmarkedOnly) {
+                    val bookmarkedPositions = words.withIndex().filter { it.value.bookmarked }.map { it.index }
+                    words.map { it.id }.toMutableList().also { full ->
+                        bookmarkedPositions.forEachIndexed { i, pos -> full[pos] = filteredIds[i] }
+                    }
+                } else {
+                    filteredIds
+                }
+                scope.launch { db.vocabDao().reorderWords(newFullOrder) }
+            }
+
+            // "몇 칸을 옮길지" 계산하지 않는다 — 지금 실제로 화면에 보이는(visibleItemsInfo)
+            // 다른 단어들 중, 내(드래그 중인 단어) 중심 좌표가 그 단어의 세로 범위 안에
+            // 들어와 있는 단어를 찾아 그 자리로 바로 옮긴다. 최상/하단에 닿아 일정한
+            // 속도로 스크롤되는 동안에는 내 중심 좌표는 고정돼 있고 다른 단어들이 그
+            // 자리를 스쳐 지나가므로, 매 프레임 자연스럽게 한 칸씩 자리가 바뀐다 — 대신
+            // 실제 화면에 있는 단어만 대상으로 하므로 화면에 없는 먼 인덱스로 튀는 일도 없다.
+            //
+            // 단, 순서를 바꾸면 뷰포트 앵커(firstVisibleItemIndex) 자리에 다른 단어가 놓이므로
+            // LazyColumn이 "그 키를 같은 화면 위치에 유지"하려고 스크롤을 자동 보정하고, 그
+            // 결과 화면이 통째로 튄다. 이때 "얼마나 스크롤됐을지"를 추정해 상쇄하려 들면 안 된다:
+            //   1. 상쇄 스크롤이 방금 비운 자리에 다음 단어를 밀어 넣어 다음 프레임에 또
+            //      스왑을 유발한다 — 되먹임으로 폭주한다.
+            //   2. 한 칸 이동을 가정하게 되는데, 여러 칸을 건너뛰거나 리스트 끝에서 스크롤이
+            //      clamp되면 어긋나 카드가 손에서 벗어난다.
+            // 그래서 추정하지 않고, 변경 전 앵커를 그대로 복원한다 — 몇 칸을 건너뛰든
+            // 경계든 정확하고 되먹임도 없다.
+            suspend fun trySwap(myCenter: Float): Float? {
+                val id = draggingWordId ?: return null
+                val currentIndex = reorderList.indexOfFirst { it.value.id == id }
+                if (currentIndex < 0) return null
+                val overlapping = listState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
+                    info.key != id && myCenter >= info.offset && myCenter < info.offset + info.size
+                } ?: return null
+                val targetIndex = reorderList.indexOfFirst { it.value.id == overlapping.key }
+                if (targetIndex >= 0 && targetIndex != currentIndex) {
+                    // 리스트를 바꾸기 전에 뷰포트 앵커를 기억해 둔다.
+                    val anchorIndex = listState.firstVisibleItemIndex
+                    val anchorOffset = listState.firstVisibleItemScrollOffset
+                    reorderList = reorderList.toMutableList().apply {
+                        add(targetIndex, removeAt(currentIndex))
+                    }
+                    // 인덱스 기준으로 뷰포트를 원위치 — 스왑이 앵커를 넘지 않으면 사실상 무동작이다.
+                    listState.scrollToItem(anchorIndex, anchorOffset)
+
+                    // 스왑 후 내 슬롯의 예상 top: 위/아래 어느 쪽이든 상대 단어의 자리를
+                    // 넘겨받으므로 상대의 top이 곧 내 새 top이 된다. 뷰포트를 원위치시켰으니
+                    // 스크롤로 인한 추가 보정은 필요 없다.
+                    return overlapping.offset.toFloat()
+                }
+                return null
+            }
+
+            // 스크롤 영역(Box) 자체의 실측 높이. listState.layoutInfo.viewportSize 대신
+            // onGloballyPositioned로 직접 재서 혹시 모를 viewportSize 관련 오차를 없앤다.
+            var scrollAreaHeightPx by remember { mutableStateOf(0) }
+
+            // 손가락이 스크롤 영역 위/아래 경계를 벗어나도 dragOffsetY(실제 렌더링 위치)는
+            // 경계 안쪽으로 고정한다. fingerOffsetY는 계속 정직하게 쌓이기 때문에, 나중에
+            // 손가락이 다시 단어가 있던 좌표까지 돌아와야만(coerceIn 범위 안으로 들어와야만)
+            // 다시 따라 움직이기 시작한다 — 별도의 "대기" 로직 없이 clamp 하나로 해결된다.
+            // 반환값은 클램프 전/후의 차이(overshoot) — 0이면 경계 안쪽, 양수면 하단을,
+            // 음수면 상단을 실제로 넘어선 상태라는 뜻이며 자동 스크롤 트리거에 그대로 쓴다.
+            suspend fun updateDragPosition(): Float {
+                val id = draggingWordId ?: return 0f
+                val itemInfo = listState.layoutInfo.visibleItemsInfo.find { it.key == id } ?: return 0f
+                if (scrollAreaHeightPx <= 0) return 0f
+                val myHeight = itemInfo.size.toFloat()
+                val maxTop = (scrollAreaHeightPx - myHeight).coerceAtLeast(0f)
+                val rawTarget = dragStartSlotTop + fingerOffsetY
+                val clampedTarget = rawTarget.coerceIn(0f, maxTop)
+                val myCenter = clampedTarget + myHeight / 2f
+                val overshoot = rawTarget - clampedTarget
+
+                // 스왑을 먼저 시도하고, 그 결과(바뀐 슬롯)를 반영해 dragOffsetY를 계산한다.
+                // 순서가 반대면 스왑이 일어난 프레임에서 레이아웃은 새 슬롯인데 translationY는
+                // 옛 슬롯 기준이라, 한 프레임 동안 카드가 한 칸만큼 어긋나 그려진다.
+                val predictedTop = trySwap(myCenter)
+                dragOffsetY = clampedTarget - (predictedTop ?: itemInfo.offset.toFloat())
+
+                return overshoot
+            }
+
+            // 스크롤은 위 updateDragPosition()이 계산한 overshoot(경계를 실제로 넘어선
+            // 정도)에만 반응한다 — 경계에 닿기 전 미리 정해둔 여유 구간에서부터 시작하지
+            // 않는다. 그 넘어선 정도에 비례해 속도를 0~최대로 부드럽게 올린다.
+            val density = LocalDensity.current
+            val maxAutoScrollPx = with(density) { 7.2.dp.toPx() } // 기존 18dp의 40%
+            val overshootRangePx = with(density) { 56.dp.toPx() } // 속도를 0→최대로 늘리는 기준 범위(트리거 지점 아님)
+            LaunchedEffect(draggingWordId) {
+                val id = draggingWordId ?: return@LaunchedEffect
+                while (isActive && draggingWordId == id) {
+                    withFrameNanos { }
+                    val overshoot = updateDragPosition()
+                    val delta = when {
+                        overshoot < 0f -> maxAutoScrollPx * (overshoot / overshootRangePx).coerceIn(-1f, 0f)
+                        overshoot > 0f -> maxAutoScrollPx * (overshoot / overshootRangePx).coerceIn(0f, 1f)
+                        else -> 0f
+                    }
+                    if (delta != 0f) {
+                        listState.scrollBy(delta)
+                        updateDragPosition()
+                    }
+                }
+            }
+
+            Box(
+                Modifier
+                    .weight(1f)
+                    .onGloballyPositioned { coords -> scrollAreaHeightPx = coords.size.height }
+            ) {
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = 20.dp, end = 26.dp)
             ) {
-                itemsIndexed(displayWords) { pos, (index, word) ->
+                itemsIndexed(reorderList, key = { _, iv -> iv.value.id }) { pos, (index, word) ->
+                    val isDragging = draggingWordId == word.id
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .zIndex(if (isDragging) 1f else 0f)
+                            .graphicsLayer {
+                                translationY = if (isDragging) dragOffsetY else 0f
+                                if (isDragging) {
+                                    scaleX = 1.03f
+                                    scaleY = 1.03f
+                                    shadowElevation = 12f
+                                    shape = RoundedCornerShape(10.dp)
+                                    clip = true
+                                }
+                            }
+                            .background(if (isDragging) CardBg else Color.Transparent)
                             .clickable {
                                 onWordSelected(
                                     pos,
-                                    if (showBookmarkedOnly) displayWords.map { it.value.id } else null
+                                    if (showBookmarkedOnly) reorderList.map { it.value.id } else null
                                 )
                             }
-                            .padding(vertical = 10.dp),
+                            .padding(vertical = 10.dp, horizontal = if (isDragging) 6.dp else 0.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            "${index + 1}",
-                            color = Muted,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.width(28.dp)
-                        )
+                        Box(modifier = Modifier.width(28.dp), contentAlignment = Alignment.CenterStart) {
+                            if (editMode) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_reorder),
+                                    contentDescription = "순서 변경",
+                                    tint = if (isDragging) Gold else Muted,
+                                    modifier = Modifier
+                                        .size(18.dp)
+                                        .pointerInput(word.id) {
+                                            detectDragGestures(
+                                                onDragStart = {
+                                                    draggingWordId = word.id
+                                                    fingerOffsetY = 0f
+                                                    dragOffsetY = 0f
+                                                    dragStartSlotTop = listState.layoutInfo.visibleItemsInfo
+                                                        .find { it.key == word.id }?.offset?.toFloat() ?: 0f
+                                                },
+                                                onDragCancel = {
+                                                    draggingWordId = null
+                                                    fingerOffsetY = 0f
+                                                    dragOffsetY = 0f
+                                                },
+                                                onDragEnd = {
+                                                    draggingWordId = null
+                                                    fingerOffsetY = 0f
+                                                    dragOffsetY = 0f
+                                                    commitReorder(reorderList)
+                                                },
+                                                onDrag = { change, dragAmount ->
+                                                    change.consume()
+                                                    // 실제 위치/스왑 반영은 아래 LaunchedEffect의 매 프레임 루프가
+                                                    // 전담한다(updateDragPosition이 스크롤 보정을 위해 suspend
+                                                    // 함수가 되면서 여기서 직접 호출할 수 없다) — 최대 한 프레임
+                                                    // 지연이 생기지만 체감되지 않는다.
+                                                    fingerOffsetY += dragAmount.y
+                                                }
+                                            )
+                                        }
+                                )
+                            } else {
+                                Text(
+                                    "${index + 1}",
+                                    color = Muted,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
                         val wordHidden = hideMode == HideMode.WORD
                         val meaningHidden = hideMode == HideMode.MEANING
 
@@ -254,7 +451,7 @@ fun WordListScreen(
                             )
                         }
                     }
-                    if (pos < displayWords.lastIndex) {
+                    if (pos < reorderList.lastIndex) {
                         HorizontalDivider(color = Line, thickness = 0.5.dp)
                     }
                 }
@@ -349,6 +546,7 @@ fun WordListScreen(
             onPhotoAdd = { showPhotoSheet = true },
             onConfirm = { word, reading, meaning, variant ->
                 scope.launch {
+                    val nextOrder = db.vocabDao().maxSortOrder(language) + 1
                     db.vocabDao().insertAll(
                         listOf(
                             VocabWord(
@@ -356,7 +554,8 @@ fun WordListScreen(
                                 word = word,
                                 reading = reading.ifBlank { null },
                                 meaning = meaning,
-                                variant = variant
+                                variant = variant,
+                                sortOrder = nextOrder
                             )
                         )
                     )
